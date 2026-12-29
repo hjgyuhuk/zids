@@ -42,7 +42,7 @@ pub const DesktopApp = struct {
         if (ex.len == 0) return "";
         const sp = std.mem.findScalar(u8, ex, ' ') orelse ex.len;
         const first = std.mem.trim(u8, ex[0..sp], "\"'");
-        if (std.mem.lastIndexOfScalar(u8, first, '/')) |slash| {
+        if (std.mem.findScalarLast(u8, first, '/')) |slash| {
             return first[slash + 1 ..];
         }
         return first;
@@ -271,7 +271,7 @@ pub const AppRegistry = struct {
             }
         }
         // 3. Last dot segment of reverse-DNS app_id (e.g. `org.gnome.Nautilus` -> `Nautilus`)
-        if (std.mem.lastIndexOfScalar(u8, id, '.')) |dot| {
+        if (std.mem.findScalarLast(u8, id, '.')) |dot| {
             const tail = id[dot + 1 ..];
             if (tail.len > 0) {
                 for (self.apps[0..self.count]) |*app| {

@@ -54,7 +54,7 @@ const WallpaperWorker = struct {
             .allocator = allocator,
         };
         const efd_rc = std.os.linux.eventfd(0, std.os.linux.EFD.NONBLOCK | std.os.linux.EFD.CLOEXEC);
-        if (@as(isize, @bitCast(efd_rc)) >= 0) {
+        if (std.os.linux.errno(efd_rc) == .SUCCESS) {
             w.wake_fd = @intCast(efd_rc);
         }
         w.thread = std.Thread.spawn(.{}, workerMain, .{w}) catch null;
@@ -94,7 +94,7 @@ const WallpaperWorker = struct {
         var val: u64 = 0;
         while (true) {
             const rc = std.os.linux.read(self.wake_fd, std.mem.asBytes(&val).ptr, @sizeOf(u64));
-            if (@as(isize, @bitCast(rc)) <= 0) break;
+            if (std.os.linux.errno(rc) != .SUCCESS or rc == 0) break;
         }
     }
 
@@ -488,7 +488,7 @@ pub fn saveWallpaperConfig(io: std.Io, env_map: *const std.process.Environ.Map, 
     var file_buf: [512]u8 = undefined;
     const paths = configDirAndFile(env_map, &dir_buf, &file_buf) orelse return;
     std.Io.Dir.cwd().createDirPath(io, paths.dir) catch return;
-    var out_buf: [1024]u8 = undefined;
+    var out_buf: [2048]u8 = undefined;
     const text = wallpaper.formatConfig(cfg, &out_buf);
     if (text.len == 0) return;
 

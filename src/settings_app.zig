@@ -430,7 +430,7 @@ const SettingsApp = struct {
 
     fn hasPendingThumbs(self: *const SettingsApp) bool {
         if (self.thumb_in_flight or self.thumb_atlas.dirty) return true;
-        if (self.shell.active_tab != @intFromEnum(Page.wallpaper)) return false;
+        if (self.shell.active_tab != @backingInt(Page.wallpaper)) return false;
         for (0..self.catalog.count) |i| {
             if (!self.thumb_probed[i]) return true;
         }
@@ -453,7 +453,7 @@ const SettingsApp = struct {
         }
 
         // 2. Dispatch next unprobed wallpaper thumbnail when on Wallpaper page
-        if (self.shell.active_tab == @intFromEnum(Page.wallpaper) and !self.thumb_in_flight) {
+        if (self.shell.active_tab == @backingInt(Page.wallpaper) and !self.thumb_in_flight) {
             if (self.io) |io| {
                 const entries = self.catalog.slice();
                 for (entries, 0..) |*entry, i| {
@@ -657,39 +657,39 @@ fn buildSidebar(ctx: *ziui.Context) void {
     ctx.separator("set_sb_sep");
 
     const nav_items = [_]struct { id: []const u8, label: []const u8, tab: usize }{
-        .{ .id = "nav_appearance", .label = "Appearance", .tab = @intFromEnum(Page.appearance) },
-        .{ .id = "nav_wallpaper", .label = "Wallpaper", .tab = @intFromEnum(Page.wallpaper) },
-        .{ .id = "nav_sound", .label = "Sound", .tab = @intFromEnum(Page.sound) },
-        .{ .id = "nav_display", .label = "Display", .tab = @intFromEnum(Page.display) },
-        .{ .id = "nav_input", .label = "Input", .tab = @intFromEnum(Page.input) },
-        .{ .id = "nav_network", .label = "Network", .tab = @intFromEnum(Page.network) },
-        .{ .id = "nav_bluetooth", .label = "Bluetooth", .tab = @intFromEnum(Page.bluetooth) },
-        .{ .id = "nav_power", .label = "Power", .tab = @intFromEnum(Page.power) },
-        .{ .id = "nav_shortcuts", .label = "Shortcuts", .tab = @intFromEnum(Page.shortcuts) },
+        .{ .id = "nav_appearance", .label = "Appearance", .tab = @backingInt(Page.appearance) },
+        .{ .id = "nav_wallpaper", .label = "Wallpaper", .tab = @backingInt(Page.wallpaper) },
+        .{ .id = "nav_sound", .label = "Sound", .tab = @backingInt(Page.sound) },
+        .{ .id = "nav_display", .label = "Display", .tab = @backingInt(Page.display) },
+        .{ .id = "nav_input", .label = "Input", .tab = @backingInt(Page.input) },
+        .{ .id = "nav_network", .label = "Network", .tab = @backingInt(Page.network) },
+        .{ .id = "nav_bluetooth", .label = "Bluetooth", .tab = @backingInt(Page.bluetooth) },
+        .{ .id = "nav_power", .label = "Power", .tab = @backingInt(Page.power) },
+        .{ .id = "nav_shortcuts", .label = "Shortcuts", .tab = @backingInt(Page.shortcuts) },
     };
 
     for (nav_items) |item| {
         const res = ctx.selectableRow(item.id, item.label, app.shell.active_tab == item.tab);
         if (res.clicked) {
-            if (app.shell.active_tab == @intFromEnum(Page.bluetooth) and item.tab != @intFromEnum(Page.bluetooth) and app.bt_discovery_started) {
+            if (app.shell.active_tab == @backingInt(Page.bluetooth) and item.tab != @backingInt(Page.bluetooth) and app.bt_discovery_started) {
                 sys_status.setBluetoothDiscovery(false);
                 app.bt_discovery_started = false;
             }
             app.shell.setActiveTab(item.tab, ctx);
-            if (item.tab == @intFromEnum(Page.wallpaper) and app.catalog.count == 0) {
+            if (item.tab == @backingInt(Page.wallpaper) and app.catalog.count == 0) {
                 app.scanWallpapers();
-            } else if (item.tab == @intFromEnum(Page.sound) and builtin.target.os.tag == .linux) {
+            } else if (item.tab == @backingInt(Page.sound) and builtin.target.os.tag == .linux) {
                 _ = app.status.refreshSystem();
                 app.vol_pct = std.math.clamp(app.status.audio_pct, 0, 100);
-            } else if (item.tab == @intFromEnum(Page.display) and builtin.target.os.tag == .linux) {
+            } else if (item.tab == @backingInt(Page.display) and builtin.target.os.tag == .linux) {
                 _ = app.status.refreshSystem();
                 app.refreshOutputs();
-            } else if (item.tab == @intFromEnum(Page.network) and builtin.target.os.tag == .linux) {
+            } else if (item.tab == @backingInt(Page.network) and builtin.target.os.tag == .linux) {
                 _ = app.status.refreshSystem();
                 app.status.refreshWifi();
-            } else if (item.tab == @intFromEnum(Page.bluetooth) and builtin.target.os.tag == .linux) {
+            } else if (item.tab == @backingInt(Page.bluetooth) and builtin.target.os.tag == .linux) {
                 app.status.refreshBluetooth();
-            } else if (item.tab == @intFromEnum(Page.power) and builtin.target.os.tag == .linux) {
+            } else if (item.tab == @backingInt(Page.power) and builtin.target.os.tag == .linux) {
                 _ = app.status.refreshSystem();
             }
         }
@@ -864,9 +864,9 @@ fn buildWallpaperPage(ctx: *ziui.Context) void {
     if (app.cfg.mode == .image) {
         ctx.label("wp_fit_lbl", "Image Fit", .caption, true);
         const fit_labels = [_][]const u8{ "Cover", "Contain", "Stretch", "Center" };
-        var fit_idx: usize = @intFromEnum(app.cfg.fit);
+        var fit_idx: usize = @backingInt(app.cfg.fit);
         if (ctx.segmented("wp_fit_seg", &fit_labels, &fit_idx)) {
-            app.cfg.fit = @enumFromInt(fit_idx);
+            app.cfg.fit = @fromBackingInt(@intCast(fit_idx));
             app.saveConfig(true);
         }
     }
@@ -1921,9 +1921,9 @@ fn buildSettingsUi(fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32
                     app.vol_pct = std.math.clamp(app.status.audio_pct, 0, 100);
                 }
             }
-            if (app.shell.active_tab == @intFromEnum(Page.network) and app.wifi_selected_idx == null) {
+            if (app.shell.active_tab == @backingInt(Page.network) and app.wifi_selected_idx == null) {
                 app.status.refreshWifiWith(true);
-            } else if (app.shell.active_tab == @intFromEnum(Page.bluetooth)) {
+            } else if (app.shell.active_tab == @backingInt(Page.bluetooth)) {
                 app.status.refreshBluetoothWith(true);
             }
         }
@@ -1943,7 +1943,7 @@ fn buildSettingsUi(fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32
         app.shell.endPane(&app.ui_ctx);
     }
     app.shell.beginContent(&app.ui_ctx);
-    switch (@as(Page, @enumFromInt(@min(app.shell.active_tab, 8)))) {
+    switch (@as(Page, @fromBackingInt(@intCast(@min(app.shell.active_tab, 8))))) {
         .appearance => buildAppearancePage(&app.ui_ctx),
         .wallpaper => buildWallpaperPage(&app.ui_ctx),
         .sound => buildSoundPage(&app.ui_ctx),
@@ -2081,9 +2081,9 @@ fn runLinuxMultiSurface() !void {
                 }
                 bg_dirty = true;
             }
-            if (app.shell.active_tab == @intFromEnum(Page.network) and app.wifi_selected_idx == null) {
+            if (app.shell.active_tab == @backingInt(Page.network) and app.wifi_selected_idx == null) {
                 app.status.refreshWifiWith(bg_due);
-            } else if (app.shell.active_tab == @intFromEnum(Page.bluetooth)) {
+            } else if (app.shell.active_tab == @backingInt(Page.bluetooth)) {
                 app.status.refreshBluetoothWith(bg_due);
                 bg_dirty = true;
             }

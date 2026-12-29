@@ -191,7 +191,7 @@ pub const WlrOutputInfo = extern struct {
     scale: f32 = 1.0,
 
     pub fn nameSlice(self: *const WlrOutputInfo) []const u8 {
-        const end = std.mem.indexOfScalar(u8, &self.name, 0) orelse self.name.len;
+        const end = std.mem.findScalar(u8, &self.name, 0) orelse self.name.len;
         return self.name[0..end];
     }
 
@@ -247,7 +247,7 @@ pub fn queryPrimaryDisplay(name_buf: []u8) ?PrimaryDisplayInfo {
     var sc: f32 = 1.0;
     name_buf[0] = 0;
     if (!linux_ffi.ziui_wlr_query_primary_output(&sc, name_buf.ptr, name_buf.len)) return null;
-    const end = std.mem.indexOfScalar(u8, name_buf, 0) orelse name_buf.len;
+    const end = std.mem.findScalar(u8, name_buf, 0) orelse name_buf.len;
     return .{
         .scale = sc,
         .name = if (end > 0) name_buf[0..end] else "Output",
