@@ -6,7 +6,7 @@ const input = ziui.input;
 pub const max_apps: usize = 512;
 pub const max_name_bytes: usize = 64;
 pub const max_exec_bytes: usize = 512;
-pub const max_icon_bytes: usize = 96;
+pub const max_icon_bytes: usize = 256;
 pub const max_wm_class_bytes: usize = 64;
 
 pub const DesktopApp = struct {
@@ -15,7 +15,7 @@ pub const DesktopApp = struct {
     exec_buf: [max_exec_bytes]u8 = undefined,
     exec_len: u16 = 0,
     icon_buf: [max_icon_bytes]u8 = undefined,
-    icon_len: u8 = 0,
+    icon_len: u16 = 0,
     wm_class_buf: [max_wm_class_bytes]u8 = undefined,
     wm_class_len: u8 = 0,
     terminal: bool = false,
@@ -59,14 +59,15 @@ pub const DesktopApp = struct {
 };
 
 /// Strips Freedesktop Exec field codes (`%u`, `%U`, `%f`, `%F`, `%i`, `%c`, `%k`, etc.)
-/// and collapses redundant spaces.
-pub fn stripExecFieldCodes(raw: []const u8, out_buf: []u8) usize {
+/// and collapses redundant spaces. Returns `null` if the stripped command overflows `out_buf`.
+pub fn stripExecFieldCodes(raw: []const u8, out_buf: []u8) ?usize {
     var out_len: usize = 0;
     var i: usize = 0;
-    while (i < raw.len and out_len < out_buf.len) {
+    while (i < raw.len) {
         if (raw[i] == '%' and i + 1 < raw.len) {
             const next = raw[i + 1];
             if (next == '%') {
+                if (out_len >= out_buf.len) return null;
                 out_buf[out_len] = '%';
                 out_len += 1;
             }
@@ -77,12 +78,14 @@ pub fn stripExecFieldCodes(raw: []const u8, out_buf: []u8) usize {
         const ch = raw[i];
         if (ch == ' ' or ch == '\t') {
             if (out_len > 0 and out_buf[out_len - 1] != ' ') {
+                if (out_len >= out_buf.len) return null;
                 out_buf[out_len] = ' ';
                 out_len += 1;
             }
             i += 1;
             continue;
         }
+        if (out_len >= out_buf.len) return null;
         out_buf[out_len] = ch;
         out_len += 1;
         i += 1;
@@ -149,15 +152,15 @@ pub fn parseDesktopEntry(content: []const u8) ?DesktopApp {
     @memcpy(app.name_buf[0..n_name], name_slice[0..n_name]);
     app.name_len = @intCast(n_name);
 
-    const n_exec = stripExecFieldCodes(exec_slice, &app.exec_buf);
+    const n_exec = stripExecFieldCodes(exec_slice, &app.exec_buf) orelse return null;
     if (n_exec == 0) return null;
     app.exec_len = @intCast(n_exec);
 
-    const n_icon = @min(icon_slice.len, max_icon_bytes);
+    const n_icon = input.clampToUtf8Boundary(icon_slice, max_icon_bytes);
     @memcpy(app.icon_buf[0..n_icon], icon_slice[0..n_icon]);
     app.icon_len = @intCast(n_icon);
 
-    const n_wmc = @min(wm_class_slice.len, max_wm_class_bytes);
+    const n_wmc = input.clampToUtf8Boundary(wm_class_slice, max_wm_class_bytes);
     @memcpy(app.wm_class_buf[0..n_wmc], wm_class_slice[0..n_wmc]);
     app.wm_class_len = @intCast(n_wmc);
     return app;

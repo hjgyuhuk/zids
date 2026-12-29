@@ -76,9 +76,13 @@ if [[ "${1:-}" == "--helpers" ]]; then
     exit 0
 fi
 
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-Q_SELF="$(printf '%q' "$SELF_PATH")"
-Q_BIN="$(printf '%q' "$ZIUI_BIN")"
+Q_SELF="$(sh_quote "$SELF_PATH")"
+Q_BIN="$(sh_quote "$ZIUI_BIN")"
 
 # Launch River with ziui-desktop as its window manager, starting helpers once Wayland is up
 exec river -c "$Q_SELF --helpers & exec $Q_BIN"

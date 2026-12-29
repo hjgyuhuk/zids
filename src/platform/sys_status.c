@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -89,7 +90,7 @@ static bool g_want_bt = true;
 static int32_t g_pending_vol = -1;
 static int8_t g_pending_mute = -1; /* -1: none, 0: unmute, 1: mute */
 static uint32_t g_audio_cmd_seq = 0;
-static int g_worker_efd = -1;
+static _Atomic int g_worker_efd = -1;
 static uint32_t g_worker_gen = 0;
 static ZiuiSysStatus g_cached_status = {0};
 static bool g_cached_wifi_enabled = false;
@@ -397,7 +398,7 @@ static void *status_worker_main(void *arg) {
             g_want_wifi = false;
             g_want_bt = false;
         }
-        int efd = g_worker_efd;
+        int efd = atomic_load(&g_worker_efd);
         pthread_mutex_unlock(&g_sys_mu);
 
         if (pending_vol >= 0) {
@@ -480,8 +481,9 @@ static void *status_worker_main(void *arg) {
 static void ensure_worker_started_locked(void) {
     if (g_worker_started) return;
     signal(SIGPIPE, SIG_IGN);
-    if (g_worker_efd < 0) {
-        g_worker_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (atomic_load(&g_worker_efd) < 0) {
+        int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (efd >= 0) atomic_store(&g_worker_efd, efd);
     }
     pthread_t tid;
     pthread_attr_t attr;
@@ -516,27 +518,39 @@ uint32_t ziui_sys_worker_gen(void) {
 int32_t ziui_sys_worker_fd(void) {
     pthread_mutex_lock(&g_sys_mu);
     ensure_worker_started_locked();
-    int32_t fd = g_worker_efd;
+    int32_t fd = atomic_load(&g_worker_efd);
     pthread_mutex_unlock(&g_sys_mu);
     return fd;
 }
 
 void ziui_sys_worker_drain(void) {
-    int fd = g_worker_efd;
+    int fd = atomic_load(&g_worker_efd);
     if (fd < 0) return;
     uint64_t val = 0;
     while (read(fd, &val, sizeof(val)) > 0) {}
 }
 
+static void secure_zero_mem(void *p, size_t n) {
+    volatile unsigned char *v = (volatile unsigned char *)p;
+    while (n--) *v++ = 0;
+}
+
 static void spawn_detached_exec(const char *prog, char *const argv[]) {
     pid_t pid = fork();
     if (pid == 0) {
-        setsid();
-        signal(SIGCHLD, SIG_DFL);
-        signal(SIGPIPE, SIG_DFL);
-        close_inherited_fds(-1);
-        execvp(prog, argv);
-        _exit(127);
+        pid_t grand = fork();
+        if (grand == 0) {
+            setsid();
+            signal(SIGCHLD, SIG_DFL);
+            signal(SIGPIPE, SIG_DFL);
+            close_inherited_fds(-1);
+            execvp(prog, argv);
+            _exit(127);
+        }
+        _exit(grand < 0 ? 1 : 0);
+    } else if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
 }
 
@@ -721,22 +735,30 @@ void ziui_wifi_connect(const char *ssid, size_t ssid_len, const char *password, 
         }
         pid_t pid = fork();
         if (pid == 0) {
-            setsid();
-            signal(SIGCHLD, SIG_DFL);
-            signal(SIGPIPE, SIG_DFL);
-            close(pipefd[1]);
-            dup2(pipefd[0], STDIN_FILENO);
-            if (pipefd[0] != STDIN_FILENO) close(pipefd[0]);
-            close_inherited_fds(-1);
-            execlp("nmcli", "nmcli", "--ask", "dev", "wifi", "connect", ssid_buf, (char *)NULL);
-            _exit(127);
+            pid_t grand = fork();
+            if (grand == 0) {
+                setsid();
+                signal(SIGCHLD, SIG_DFL);
+                signal(SIGPIPE, SIG_DFL);
+                close(pipefd[1]);
+                dup2(pipefd[0], STDIN_FILENO);
+                if (pipefd[0] != STDIN_FILENO) close(pipefd[0]);
+                close_inherited_fds(-1);
+                execlp("nmcli", "nmcli", "--ask", "dev", "wifi", "connect", ssid_buf, (char *)NULL);
+                _exit(127);
+            }
+            _exit(grand < 0 ? 1 : 0);
         }
         close(pipefd[0]);
         if (pid > 0) {
             (void)write(pipefd[1], pwd_buf, pl + 1);
         }
         close(pipefd[1]);
-        memset(pwd_buf, 0, sizeof(pwd_buf));
+        if (pid > 0) {
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+        secure_zero_mem(pwd_buf, sizeof(pwd_buf));
     } else {
         char *const argv[] = { "nmcli", "dev", "wifi", "connect", ssid_buf, NULL };
         spawn_detached_exec("nmcli", argv);

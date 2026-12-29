@@ -28,10 +28,12 @@ pub fn trayMenuHeight(item_count: usize) i32 {
 pub const StatusPanelState = struct {
     open_time: f32 = 0.0,
     vol_pct: i32 = 50,
-    wifi_selected_idx: ?usize = null,
-    wifi_pwd_buf: [64]u8 = undefined,
+    wifi_selected_ssid_buf: [64]u8 = @splat(0),
+    wifi_selected_ssid_len: usize = 0,
+    wifi_pwd_buf: [64]u8 = @splat(0),
     wifi_pwd_len: usize = 0,
-    bt_selected_idx: ?usize = null,
+    bt_selected_path_buf: [128]u8 = @splat(0),
+    bt_selected_path_len: usize = 0,
 
     pub fn initAudio(self: *StatusPanelState, now_elapsed: f32, current_vol: i32) void {
         self.open_time = now_elapsed;
@@ -40,17 +42,78 @@ pub const StatusPanelState = struct {
 
     pub fn initWifi(self: *StatusPanelState, now_elapsed: f32) void {
         self.open_time = now_elapsed;
-        self.wifi_selected_idx = null;
-        self.wifi_pwd_len = 0;
+        self.clearWifiSelection();
     }
 
     pub fn initBluetooth(self: *StatusPanelState, now_elapsed: f32) void {
         self.open_time = now_elapsed;
-        self.bt_selected_idx = null;
+        self.clearBtSelection();
     }
 
     pub fn initBattery(self: *StatusPanelState, now_elapsed: f32) void {
         self.open_time = now_elapsed;
+    }
+
+    pub fn hasWifiSelection(self: *const StatusPanelState) bool {
+        return self.wifi_selected_ssid_len > 0;
+    }
+
+    pub fn clearWifiPassword(self: *StatusPanelState) void {
+        std.crypto.secureZero(u8, &self.wifi_pwd_buf);
+        self.wifi_pwd_len = 0;
+    }
+
+    pub fn clearWifiSelection(self: *StatusPanelState) void {
+        self.wifi_selected_ssid_len = 0;
+        self.clearWifiPassword();
+    }
+
+    pub fn selectWifiSsid(self: *StatusPanelState, ssid: []const u8) void {
+        if (self.isWifiSelected(ssid)) return;
+        const n = @min(ssid.len, self.wifi_selected_ssid_buf.len);
+        @memcpy(self.wifi_selected_ssid_buf[0..n], ssid[0..n]);
+        self.wifi_selected_ssid_len = n;
+        self.clearWifiPassword();
+    }
+
+    pub fn isWifiSelected(self: *const StatusPanelState, ssid: []const u8) bool {
+        return self.wifi_selected_ssid_len > 0 and
+            std.mem.eql(u8, self.wifi_selected_ssid_buf[0..self.wifi_selected_ssid_len], ssid);
+    }
+
+    pub fn findSelectedWifi(self: *StatusPanelState, status: *const sys_status.SysStatus) ?usize {
+        if (self.wifi_selected_ssid_len == 0) return null;
+        const sel = self.wifi_selected_ssid_buf[0..self.wifi_selected_ssid_len];
+        for (0..status.wifi_count) |i| {
+            if (std.mem.eql(u8, status.wifi_nets[i].ssidSlice(), sel)) return i;
+        }
+        self.clearWifiSelection();
+        return null;
+    }
+
+    pub fn clearBtSelection(self: *StatusPanelState) void {
+        self.bt_selected_path_len = 0;
+    }
+
+    pub fn selectBtPath(self: *StatusPanelState, path: []const u8) void {
+        const n = @min(path.len, self.bt_selected_path_buf.len);
+        @memcpy(self.bt_selected_path_buf[0..n], path[0..n]);
+        self.bt_selected_path_len = n;
+    }
+
+    pub fn isBtSelected(self: *const StatusPanelState, path: []const u8) bool {
+        return self.bt_selected_path_len > 0 and
+            std.mem.eql(u8, self.bt_selected_path_buf[0..self.bt_selected_path_len], path);
+    }
+
+    pub fn findSelectedBt(self: *StatusPanelState, status: *const sys_status.SysStatus) ?usize {
+        if (self.bt_selected_path_len == 0) return null;
+        const sel = self.bt_selected_path_buf[0..self.bt_selected_path_len];
+        for (0..status.bt_count) |i| {
+            if (std.mem.eql(u8, status.bt_devices[i].pathSlice(), sel)) return i;
+        }
+        self.clearBtSelection();
+        return null;
     }
 };
 
@@ -90,9 +153,8 @@ pub fn renderAudioPanel(
     state: *StatusPanelState,
     status: *const sys_status.SysStatus,
 ) StatusPanelAction {
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("ap_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -123,9 +185,8 @@ pub fn renderWifiPanel(
     state: *StatusPanelState,
     status: *const sys_status.SysStatus,
 ) StatusPanelAction {
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("wp_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -183,7 +244,7 @@ pub fn renderWifiPanel(
         var i = range.first;
         while (i < range.last) : (i += 1) {
             const net = &status.wifi_nets[i];
-            const is_sel = (state.wifi_selected_idx == i);
+            const is_sel = state.isWifiSelected(net.ssidSlice());
 
             var id_buf: [24]u8 = undefined;
             const rid = style.formatLabel(&id_buf, "wp_n_{d}", .{i}, "wp_n");
@@ -200,27 +261,22 @@ pub fn renderWifiPanel(
             const res = ctx.selectableRow(rid, row_txt, is_sel or net.in_use);
             if (res.clicked) {
                 if (net.in_use) {
-                    state.wifi_selected_idx = null;
+                    state.clearWifiSelection();
                 } else if (!net.secured) {
                     action = .{ .connect_wifi = .{ .idx = i, .use_password = false } };
                 } else {
-                    if (state.wifi_selected_idx != i) {
-                        state.wifi_selected_idx = i;
-                        state.wifi_pwd_len = 0;
-                    }
+                    state.selectWifiSsid(net.ssidSlice());
                 }
             }
         }
         ctx.endVirtualList(range);
 
         // Selected secured network connect bar (leave password blank to use saved NM profile)
-        if (state.wifi_selected_idx) |sel_idx| {
-            if (sel_idx < status.wifi_count) {
-                ctx.separator("wp_sep2");
-                _ = ctx.textInputWithPlaceholder("Password##wp_pwd", "Password (blank if saved)", &state.wifi_pwd_buf, &state.wifi_pwd_len);
-                if (ctx.button("Connect##wp_conn", true) or ctx.input.enter_pressed) {
-                    action = .{ .connect_wifi = .{ .idx = sel_idx, .use_password = state.wifi_pwd_len > 0 } };
-                }
+        if (state.findSelectedWifi(status)) |sel_idx| {
+            ctx.separator("wp_sep2");
+            _ = ctx.textInputWithPlaceholder("Password##wp_pwd", "Password (blank if saved)", &state.wifi_pwd_buf, &state.wifi_pwd_len);
+            if (ctx.button("Connect##wp_conn", true) or ctx.input.enter_pressed) {
+                action = .{ .connect_wifi = .{ .idx = sel_idx, .use_password = state.wifi_pwd_len > 0 } };
             }
         }
     }
@@ -235,9 +291,8 @@ pub fn renderBluetoothPanel(
     state: *StatusPanelState,
     status: *const sys_status.SysStatus,
 ) StatusPanelAction {
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("btp_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -307,7 +362,7 @@ pub fn renderBluetoothPanel(
         var i = range.first;
         while (i < range.last) : (i += 1) {
             const dev = &status.bt_devices[i];
-            const is_sel = (state.bt_selected_idx == i);
+            const is_sel = state.isBtSelected(dev.pathSlice());
 
             var id_buf: [24]u8 = undefined;
             const rid = style.formatLabel(&id_buf, "btp_d_{d}", .{i}, "btp_d");
@@ -331,46 +386,44 @@ pub fn renderBluetoothPanel(
             const res = ctx.selectableRow(rid, row_txt, is_sel or dev.connected);
             if (res.clicked) {
                 if (is_sel) {
-                    state.bt_selected_idx = null;
+                    state.clearBtSelection();
                 } else {
-                    state.bt_selected_idx = i;
+                    state.selectBtPath(dev.pathSlice());
                 }
             }
         }
         ctx.endVirtualList(range);
 
-        if (state.bt_selected_idx) |sel_idx| {
-            if (sel_idx < status.bt_count) {
-                const dev = &status.bt_devices[sel_idx];
-                ctx.separator("btp_sep2");
-                ctx.beginRow("btp_acts", .{
-                    .size_x = .{ .grow = 1.0 },
-                    .size_y = .{ .pixels = 28.0 },
-                    .gap = 8,
-                });
-                if (dev.connected) {
-                    if (ctx.button("Disconnect##btp_disc", false)) {
-                        action = .{ .bt_disconnect = sel_idx };
-                    }
-                } else if (dev.paired) {
-                    if (ctx.button("Connect##btp_conn", true)) {
-                        action = .{ .bt_connect = sel_idx };
-                    }
-                } else {
-                    if (ctx.button("Pair & Connect##btp_pair", true)) {
-                        action = .{ .bt_pair = sel_idx };
-                    }
+        if (state.findSelectedBt(status)) |sel_idx| {
+            const dev = &status.bt_devices[sel_idx];
+            ctx.separator("btp_sep2");
+            ctx.beginRow("btp_acts", .{
+                .size_x = .{ .grow = 1.0 },
+                .size_y = .{ .pixels = 28.0 },
+                .gap = 8,
+            });
+            if (dev.connected) {
+                if (ctx.button("Disconnect##btp_disc", false)) {
+                    action = .{ .bt_disconnect = sel_idx };
                 }
-                if (dev.paired) {
-                    ctx.beginRow("btp_rm_wrap", .{ .size_x = .{ .pixels = 76.0 }, .size_y = .{ .grow = 1.0 } });
-                    if (ctx.button("Forget##btp_rm", false)) {
-                        action = .{ .bt_remove = sel_idx };
-                        state.bt_selected_idx = null;
-                    }
-                    ctx.endContainer();
+            } else if (dev.paired) {
+                if (ctx.button("Connect##btp_conn", true)) {
+                    action = .{ .bt_connect = sel_idx };
+                }
+            } else {
+                if (ctx.button("Pair & Connect##btp_pair", true)) {
+                    action = .{ .bt_pair = sel_idx };
+                }
+            }
+            if (dev.paired) {
+                ctx.beginRow("btp_rm_wrap", .{ .size_x = .{ .pixels = 76.0 }, .size_y = .{ .grow = 1.0 } });
+                if (ctx.button("Forget##btp_rm", false)) {
+                    action = .{ .bt_remove = sel_idx };
+                    state.clearBtSelection();
                 }
                 ctx.endContainer();
             }
+            ctx.endContainer();
         }
     }
 
@@ -385,8 +438,8 @@ pub fn renderBatteryPanel(
     status: *const sys_status.SysStatus,
 ) StatusPanelAction {
     _ = state;
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
+    const action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("bp_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -409,7 +462,7 @@ pub fn renderBatteryPanel(
     }
 
     ctx.endContainer();
-    return .none;
+    return action;
 }
 
 /// Native `ziui` popup rendering `com.canonical.dbusmenu` items for a right-clicked SNI tray app.
@@ -419,9 +472,8 @@ pub fn renderTrayMenuPanel(
     status: *const sys_status.SysStatus,
 ) StatusPanelAction {
     _ = state;
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("tm_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -476,9 +528,8 @@ pub fn renderWindowMenuPanel(
     win: *const wm_state.WindowState,
 ) StatusPanelAction {
     _ = state;
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("wm_ctx_root", .{
         .size_x = .{ .grow = 1.0 },
@@ -520,9 +571,8 @@ pub fn renderNotifPanel(
     center: *const notifications.NotifCenter,
 ) StatusPanelAction {
     _ = state;
-    if (ctx.input.escape_pressed) return .close;
     applyPopupSurfaceStyle(ctx);
-    var action: StatusPanelAction = .none;
+    var action: StatusPanelAction = if (ctx.input.escape_pressed) .close else .none;
 
     ctx.beginColumn("np_root", .{
         .size_x = .{ .grow = 1.0 },

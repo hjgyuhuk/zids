@@ -548,6 +548,15 @@ pub const WmState = struct {
         if (id < 0 or id >= @as(OutId, @intCast(max_outputs))) return;
         self.outputs[@intCast(id)] = .{ .alive = true, .id = id };
         if (self.primary_output == null) self.primary_output = id;
+        // Re-bind any fullscreen windows that lost all outputs during hot-unplug
+        for (self.z_order[0..self.z_len]) |wid| {
+            const win = self.getWindow(wid) orelse continue;
+            if (win.fullscreen and win.fullscreen_output == null) {
+                win.fullscreen_output = id;
+                win.fullscreen_sent = false;
+                self.manage_dirty = true;
+            }
+        }
         self.taskbar_dirty = true;
     }
 
@@ -555,6 +564,25 @@ pub const WmState = struct {
         if (id < 0 or id >= @as(OutId, @intCast(max_outputs))) return;
         const o = &self.outputs[@intCast(id)];
         if (!o.alive) return;
+        const dx = x - o.x;
+        const dy = y - o.y;
+        if (dx != 0 or dy != 0) {
+            // Snapshot windows on this output before moving its origin
+            for (self.z_order[0..self.z_len]) |wid| {
+                const win = self.getWindow(wid) orelse continue;
+                if (self.outputForWindow(win) == id) {
+                    self.cancelWindowAnim(win);
+                    win.x += dx;
+                    win.y += dy;
+                    if (win.saved_rect.w > 0 and win.saved_rect.h > 0) {
+                        win.saved_rect.x += dx;
+                        win.saved_rect.y += dy;
+                    }
+                    win.titlebar_dirty = true;
+                }
+            }
+            self.manage_dirty = true;
+        }
         o.x = x;
         o.y = y;
         self.taskbar_dirty = true;
@@ -701,13 +729,18 @@ pub const WmState = struct {
             const old_w = win.w;
             const old_h = win.h;
             if (win.fullscreen) {
-                const out_r = self.outputRect(dst_out);
-                win.fullscreen_output = dst_out;
-                win.fullscreen_sent = false; // re-bind fullscreen to surviving output
-                win.x = out_r.x;
-                win.y = out_r.y;
-                win.w = out_r.w;
-                win.h = out_r.h;
+                if (self.primary_output != null) {
+                    const out_r = self.outputRect(dst_out);
+                    win.fullscreen_output = dst_out;
+                    win.fullscreen_sent = false; // re-bind fullscreen to surviving output
+                    win.x = out_r.x;
+                    win.y = out_r.y;
+                    win.w = out_r.w;
+                    win.h = out_r.h;
+                } else {
+                    win.fullscreen_output = null;
+                    win.fullscreen_sent = false;
+                }
             } else switch (win.snap_state) {
                 .none => clampFloatingWindowToWorkArea(win, wa),
                 .maximized => {
@@ -760,8 +793,53 @@ pub const WmState = struct {
 
     pub fn onSeatRemoved(self: *WmState, id: SeatId) void {
         if (id < 0 or id >= @as(SeatId, @intCast(max_seats))) return;
+        self.cancelOpForSeat(id);
         self.seats[@intCast(id)].alive = false;
         self.seats[@intCast(id)].removed_pending_destroy = true;
+    }
+
+    fn cancelOpForSeat(self: *WmState, seat_id: SeatId) void {
+        if (self.pending_op_start == seat_id) self.pending_op_start = null;
+        if (self.pending_op_end == seat_id) self.pending_op_end = null;
+        switch (self.op) {
+            .moving => |m| {
+                if (m.seat == seat_id) {
+                    self.op = .none;
+                    self.snap_preview = .none;
+                    self.snap_preview_output = null;
+                }
+            },
+            .resizing => |r| {
+                if (r.seat == seat_id) {
+                    self.pending_resize_end = r.win;
+                    if (r.partner_win) |pid| self.pending_resize_end_partner = pid;
+                    self.op = .none;
+                }
+            },
+            .none => {},
+        }
+    }
+
+    fn cancelOpForWindow(self: *WmState, win_id: WinId) void {
+        switch (self.op) {
+            .moving => |m| {
+                if (m.win == win_id) {
+                    self.pending_op_end = m.seat;
+                    self.op = .none;
+                    self.snap_preview = .none;
+                    self.snap_preview_output = null;
+                }
+            },
+            .resizing => |r| {
+                if (r.win == win_id or r.partner_win == win_id) {
+                    self.pending_op_end = r.seat;
+                    self.pending_resize_end = r.win;
+                    if (r.partner_win) |pid| self.pending_resize_end_partner = pid;
+                    self.op = .none;
+                }
+            },
+            .none => {},
+        }
     }
 
     pub fn onPointerEnter(self: *WmState, seat_id: SeatId, win_id: WinId) void {
@@ -1078,6 +1156,8 @@ pub const WmState = struct {
 
     pub fn onSnapWindowOnOutput(self: *WmState, id: WinId, out_id: OutId, target: SnapState) void {
         const win = self.getWindow(id) orelse return;
+        if (win.minimized) return;
+        self.cancelOpForWindow(id);
         const from = win.visualRect();
         if (target == .none) {
             if (win.snap_state != .none) {
@@ -1490,11 +1570,15 @@ pub const WmState = struct {
 
         // Pending pointer op start/end
         if (self.pending_op_start) |sid| {
-            sink.opStartPointer(sid);
+            if (sid >= 0 and sid < @as(SeatId, @intCast(max_seats)) and self.seats[@intCast(sid)].alive) {
+                sink.opStartPointer(sid);
+            }
             self.pending_op_start = null;
         }
         if (self.pending_op_end) |sid| {
-            sink.opEnd(sid);
+            if (sid >= 0 and sid < @as(SeatId, @intCast(max_seats)) and self.seats[@intCast(sid)].alive) {
+                sink.opEnd(sid);
+            }
             self.pending_op_end = null;
         }
 
@@ -1524,8 +1608,10 @@ pub const WmState = struct {
                 }
                 if (win.fullscreen and !win.fullscreen_sent) {
                     const oid = win.fullscreen_output orelse self.outputForWindow(win);
-                    sink.fullscreenWindow(wid, oid);
-                    win.fullscreen_sent = true;
+                    if (self.getOutputConst(oid) != null) {
+                        sink.fullscreenWindow(wid, oid);
+                        win.fullscreen_sent = true;
+                    }
                 } else if (!win.fullscreen and win.fullscreen_sent) {
                     sink.exitFullscreenWindow(wid);
                     win.fullscreen_sent = false;
@@ -1698,12 +1784,6 @@ pub const WmState = struct {
             }
         }
 
-        if (backdrop_shell_id) |bid| {
-            const bounds = self.allOutputsBounds();
-            sink.setShellPosition(bid, bounds.x, bounds.y);
-            sink.placeShellTop(bid);
-        }
-
         var any_multi_tb = false;
         for (self.outputs, 0..) |o, idx| {
             if (!o.alive) continue;
@@ -1729,7 +1809,7 @@ pub const WmState = struct {
         }
 
         // Fullscreen windows that are topmost on their output cover the taskbar (no borders or SSD titlebar),
-        // while still allowing popups, notifications, and OSD overlays to appear on top.
+        // while still allowing popups, backdrop, notifications, and OSD overlays to appear on top.
         for (self.z_order[0..self.z_len]) |wid| {
             const win = self.getWindow(wid) orelse continue;
             if (!win.isVisibleForRender() or !win.fullscreen) continue;
@@ -1743,6 +1823,12 @@ pub const WmState = struct {
                 sink.setWindowClipBox(wid, 0, 0, 0, 0);
                 win.anim.clip_dirty_clear = false;
             }
+        }
+
+        if (backdrop_shell_id) |bid| {
+            const bounds = self.allOutputsBounds();
+            sink.setShellPosition(bid, bounds.x, bounds.y);
+            sink.placeShellTop(bid);
         }
 
         if (menu_shell_id) |mid| {
@@ -1847,6 +1933,7 @@ pub const WmState = struct {
     fn minimizeWindow(self: *WmState, id: WinId) void {
         const win = self.getWindow(id) orelse return;
         if (win.minimized) return;
+        self.cancelOpForWindow(id);
         const from = win.visualRect();
         const dur = self.animDurationSec(0.88);
         win.minimized = true;

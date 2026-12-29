@@ -11,6 +11,7 @@
 #include "river_protocols.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <signal.h>
@@ -19,6 +20,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -215,9 +217,39 @@ static void push_ev(const ZiuiRiverEvent *ev) {
     }
     uint32_t next = (g_rv.ev_tail + 1) % RIVER_EVENT_CAP;
     if (next == g_rv.ev_head) {
-        /* Never evict manage_start / render_start; drop redundant motion instead */
+        /* Never evict manage_start / render_start or lifecycle events; drop redundant motion first */
         if (is_motion) return;
-        g_rv.ev_head = (g_rv.ev_head + 1) % RIVER_EVENT_CAP;
+        bool freed = false;
+        uint32_t idx = g_rv.ev_head;
+        while (idx != g_rv.ev_tail) {
+            int32_t k = g_rv.events[idx].kind;
+            if (k == RIVER_EV_SEAT_OP_DELTA || k == RIVER_EV_SEAT_POINTER_POS) {
+                /* Compact out this droppable motion event */
+                uint32_t p = idx;
+                uint32_t n = (p + 1) % RIVER_EVENT_CAP;
+                while (n != g_rv.ev_tail) {
+                    g_rv.events[p] = g_rv.events[n];
+                    p = n;
+                    n = (n + 1) % RIVER_EVENT_CAP;
+                }
+                g_rv.ev_tail = p;
+                next = (g_rv.ev_tail + 1) % RIVER_EVENT_CAP;
+                freed = true;
+                break;
+            }
+            idx = (idx + 1) % RIVER_EVENT_CAP;
+        }
+        if (!freed) {
+            /* All queued events are critical; refuse to overwrite manage/render/lifecycle head */
+            int32_t hk = g_rv.events[g_rv.ev_head].kind;
+            if (hk == RIVER_EV_MANAGE_START || hk == RIVER_EV_RENDER_START ||
+                hk == RIVER_EV_WINDOW_CLOSED || hk == RIVER_EV_OUTPUT_REMOVED ||
+                hk == RIVER_EV_SEAT_REMOVED)
+            {
+                return;
+            }
+            g_rv.ev_head = (g_rv.ev_head + 1) % RIVER_EVENT_CAP;
+        }
     }
     g_rv.events[g_rv.ev_tail] = *ev;
     g_rv.ev_tail = next;
@@ -903,12 +935,17 @@ static const struct river_window_manager_v1_listener k_wm_listener = {
 static void on_rv_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     (void)d;
     if (strcmp(iface, river_window_manager_v1_interface.name) == 0) {
+        if (g_rv.wm) return;
         uint32_t bind_ver = ver < 7 ? ver : 7;
         g_rv.wm = wl_registry_bind(reg, name, &river_window_manager_v1_interface, bind_ver);
-        river_window_manager_v1_add_listener(g_rv.wm, &k_wm_listener, NULL);
+        if (g_rv.wm) {
+            river_window_manager_v1_add_listener(g_rv.wm, &k_wm_listener, NULL);
+        }
     } else if (strcmp(iface, river_xkb_bindings_v1_interface.name) == 0) {
+        if (g_rv.xkb_bindings) return;
         uint32_t bind_ver = ver < 3 ? ver : 3;
         g_rv.xkb_bindings = wl_registry_bind(reg, name, &river_xkb_bindings_v1_interface, bind_ver);
+        if (!g_rv.xkb_bindings) return;
         /* Handle registry ordering where seats arrived before river_xkb_bindings_v1 */
         bool any_seat = false;
         for (int i = 0; i < RIVER_MAX_SEATS; ++i) {
@@ -939,6 +976,7 @@ bool ziui_river_init(void *wl_display_ptr) {
     memset(&g_rv, 0, sizeof(g_rv));
     g_rv.display = (struct wl_display *)wl_display_ptr;
     g_rv.registry = wl_display_get_registry(g_rv.display);
+    if (!g_rv.registry) return false;
     wl_registry_add_listener(g_rv.registry, &k_rv_registry_listener, NULL);
     wl_display_roundtrip(g_rv.display);
     if (!g_rv.wm) {
@@ -1439,39 +1477,140 @@ void ziui_river_init_session_env(void) {
 }
 
 void ziui_river_spawn_command(const char *cmd, size_t len, bool in_terminal) {
-    if (!cmd || len == 0) return;
+    if (!cmd || len == 0 || len >= 2048) return;
     char cmd_buf[2048];
-    size_t copy_len = len < sizeof(cmd_buf) - 1 ? len : sizeof(cmd_buf) - 1;
-    memcpy(cmd_buf, cmd, copy_len);
-    cmd_buf[copy_len] = '\0';
+    memcpy(cmd_buf, cmd, len);
+    cmd_buf[len] = '\0';
 
     pid_t pid = fork();
     if (pid == 0) {
-        signal(SIGCHLD, SIG_DFL);
-        signal(SIGPIPE, SIG_DFL);
-        setsid();
-        if (in_terminal) {
-            const char *env_term = getenv("TERMINAL");
-            if (env_term && env_term[0] != '\0') {
-                execlp(env_term, env_term, "-e", "sh", "-c", cmd_buf, (char *)NULL);
+        pid_t grand = fork();
+        if (grand == 0) {
+            signal(SIGCHLD, SIG_DFL);
+            signal(SIGPIPE, SIG_DFL);
+            setsid();
+            if (in_terminal) {
+                const char *env_term = getenv("TERMINAL");
+                if (env_term && env_term[0] != '\0') {
+                    execlp(env_term, env_term, "-e", "sh", "-c", cmd_buf, (char *)NULL);
+                }
+                static const char *const terms[] = { "foot", "alacritty", "kitty", "wezterm", "xterm" };
+                for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); ++i) {
+                    execlp(terms[i], terms[i], "-e", "sh", "-c", cmd_buf, (char *)NULL);
+                }
+            } else {
+                execl("/bin/sh", "sh", "-c", cmd_buf, (char *)NULL);
             }
-            static const char *const terms[] = { "foot", "alacritty", "kitty", "wezterm", "xterm" };
-            for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); ++i) {
-                execlp(terms[i], terms[i], "-e", "sh", "-c", cmd_buf, (char *)NULL);
-            }
-        } else {
-            execl("/bin/sh", "sh", "-c", cmd_buf, (char *)NULL);
+            _exit(127);
         }
-        _exit(127);
+        _exit(grand < 0 ? 1 : 0);
+    } else if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+}
+
+/* Splits a Freedesktop Desktop Entry Exec string into argv[] without invoking /bin/sh. */
+void ziui_river_spawn_desktop_exec(const char *exec_str, size_t len, bool in_terminal) {
+    if (!exec_str || len == 0 || len >= 2048) return;
+    char storage[2048];
+    char *argv[64];
+    int argc = 0;
+    size_t out = 0;
+    size_t i = 0;
+
+    while (i < len && argc < 60) {
+        while (i < len && (exec_str[i] == ' ' || exec_str[i] == '\t')) ++i;
+        if (i >= len) break;
+        if (out >= sizeof(storage) - 1) return;
+        argv[argc++] = &storage[out];
+        char quote = 0;
+        while (i < len) {
+            char c = exec_str[i];
+            if (quote == 0) {
+                if (c == ' ' || c == '\t') break;
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                    ++i;
+                    continue;
+                }
+                if (c == '\\' && i + 1 < len) {
+                    ++i;
+                    c = exec_str[i];
+                }
+                if (out >= sizeof(storage) - 1) return;
+                storage[out++] = c;
+                ++i;
+            } else if (quote == '\'') {
+                if (c == '\'') {
+                    quote = 0;
+                    ++i;
+                    continue;
+                }
+                if (out >= sizeof(storage) - 1) return;
+                storage[out++] = c;
+                ++i;
+            } else {
+                if (c == '"') {
+                    quote = 0;
+                    ++i;
+                    continue;
+                }
+                if (c == '\\' && i + 1 < len) {
+                    char next = exec_str[i + 1];
+                    if (next == '"' || next == '\\' || next == '$' || next == '`') {
+                        ++i;
+                        c = exec_str[i];
+                    }
+                }
+                if (out >= sizeof(storage) - 1) return;
+                storage[out++] = c;
+                ++i;
+            }
+        }
+        storage[out++] = '\0';
+    }
+    if (argc == 0) return;
+    argv[argc] = NULL;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        pid_t grand = fork();
+        if (grand == 0) {
+            signal(SIGCHLD, SIG_DFL);
+            signal(SIGPIPE, SIG_DFL);
+            setsid();
+            if (in_terminal) {
+                char *term_argv[66];
+                term_argv[1] = "-e";
+                for (int k = 0; k <= argc; ++k) term_argv[2 + k] = argv[k];
+                const char *env_term = getenv("TERMINAL");
+                if (env_term && env_term[0] != '\0') {
+                    term_argv[0] = (char *)env_term;
+                    execvp(env_term, term_argv);
+                }
+                static const char *const terms[] = { "foot", "alacritty", "kitty", "wezterm", "xterm" };
+                for (size_t t = 0; t < sizeof(terms) / sizeof(terms[0]); ++t) {
+                    term_argv[0] = (char *)terms[t];
+                    execvp(terms[t], term_argv);
+                }
+            } else {
+                execvp(argv[0], argv);
+            }
+            _exit(127);
+        }
+        _exit(grand < 0 ? 1 : 0);
+    } else if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
 }
 
 int32_t ziui_river_config_watch_init(const char *dir_path, size_t len) {
-    if (!dir_path || len == 0) return -1;
+    if (!dir_path || len == 0 || len >= 512) return -1;
     char path_buf[512];
-    size_t n = len < sizeof(path_buf) - 1 ? len : sizeof(path_buf) - 1;
-    memcpy(path_buf, dir_path, n);
-    path_buf[n] = '\0';
+    memcpy(path_buf, dir_path, len);
+    path_buf[len] = '\0';
     mkdir(path_buf, 0755);
 
     int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);

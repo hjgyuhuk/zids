@@ -176,14 +176,25 @@ pub fn renderTaskbarEx(
             null;
 
         const raw_name = win.displayName();
-        var lbl_buf: [72]u8 = undefined;
+        var clean_buf: [48]u8 = undefined;
         const trunc_len = input.clampToUtf8Boundary(raw_name, 40);
+        var clean_len: usize = 0;
+        for (raw_name[0..trunc_len]) |ch| {
+            // Avoid embedded "##" being parsed by ziui as an ID separator
+            if (ch == '#' and clean_len > 0 and clean_buf[clean_len - 1] == '#') {
+                clean_buf[clean_len] = ' ';
+            } else {
+                clean_buf[clean_len] = ch;
+            }
+            clean_len += 1;
+        }
+        var lbl_buf: [72]u8 = undefined;
         const icon_pad = if (win_icon_reg != null) "     " else "";
         const prefix = if (win.minimized) "[-] " else "";
         const lbl = style.formatLabel(&lbl_buf, "{s}{s}{s}##tb_win_{d}", .{
             icon_pad,
             prefix,
-            raw_name[0..trunc_len],
+            clean_buf[0..clean_len],
             wid,
         }, "Window");
 

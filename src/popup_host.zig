@@ -105,6 +105,8 @@ pub const PopupHost = struct {
         self.closing = false;
         self.close_start_t = 0.0;
         self.sm_state.closeMenu();
+        self.sp_state.clearWifiSelection();
+        self.sp_state.clearBtSelection();
         if (self.ctx_init) {
             self.ctx.deinitSurface();
             self.ctx_init = false;
@@ -148,6 +150,8 @@ pub const PopupHost = struct {
         if (self.surf_id) |sf| host.syncSurfaceIme(sf, &self.ctx);
         self.closing = true;
         self.close_start_t = host.monotonicSeconds();
+        self.sp_state.clearWifiSelection();
+        self.sp_state.clearBtSelection();
         self.dirty = true;
         wm.focused_shell = null;
         wm.taskbar_dirty = true;
@@ -595,7 +599,7 @@ pub const PopupHost = struct {
                     .launch => |app_idx| {
                         if (app_idx < registry.count) {
                             const app = &registry.apps[app_idx];
-                            river_protocol.spawnCommandDetached(app.execSlice(), app.terminal);
+                            river_protocol.spawnDesktopExecDetached(app.execSlice(), app.terminal);
                         }
                         self.close(wm, host, river);
                         closed_this_frame = true;
@@ -704,16 +708,14 @@ pub const PopupHost = struct {
                         sys_status.setWifiEnabled(en);
                         status.wifi_enabled = en;
                         if (!en) status.wifi_count = 0;
-                        self.sp_state.wifi_selected_idx = null;
-                        self.sp_state.wifi_pwd_len = 0;
+                        self.sp_state.clearWifiSelection();
                         wm.taskbar_dirty = true;
                         self.dirty = true;
                     },
                     .rescan_wifi => {
                         sys_status.triggerWifiRescan();
                         status.refreshWifi();
-                        self.sp_state.wifi_selected_idx = null;
-                        self.sp_state.wifi_pwd_len = 0;
+                        self.sp_state.clearWifiSelection();
                         self.dirty = true;
                     },
                     .connect_wifi => |req| {
@@ -721,8 +723,7 @@ pub const PopupHost = struct {
                             const ssid = status.wifi_nets[req.idx].ssidSlice();
                             const pwd = if (req.use_password) self.sp_state.wifi_pwd_buf[0..self.sp_state.wifi_pwd_len] else "";
                             sys_status.connectWifi(ssid, pwd);
-                            self.sp_state.wifi_selected_idx = null;
-                            self.sp_state.wifi_pwd_len = 0;
+                            self.sp_state.clearWifiSelection();
                             wm.taskbar_dirty = true;
                             self.dirty = true;
                         }
@@ -735,7 +736,7 @@ pub const PopupHost = struct {
                             status.bt_connected_count = 0;
                             self.bt_discovery_started = false;
                         }
-                        self.sp_state.bt_selected_idx = null;
+                        self.sp_state.clearBtSelection();
                         wm.taskbar_dirty = true;
                         self.dirty = true;
                     },
@@ -770,7 +771,7 @@ pub const PopupHost = struct {
                         if (idx < status.bt_count) {
                             sys_status.removeBluetoothDevice(status.bt_devices[idx].pathSlice());
                             status.bt_busy = true;
-                            self.sp_state.bt_selected_idx = null;
+                            self.sp_state.clearBtSelection();
                             self.dirty = true;
                         }
                     },

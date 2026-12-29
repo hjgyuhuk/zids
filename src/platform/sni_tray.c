@@ -202,7 +202,6 @@ static int on_prop_reply(sd_bus_message *m, void *userdata, sd_bus_error *err) {
     int32_t idx = req->slot_idx;
     uint32_t gen = req->gen;
     uint8_t field = req->field;
-    free(req);
 
     if (!g_sni.initialized || idx < 0 || idx >= SNI_MAX_ITEMS) return 0;
     SniItem *it = &g_sni.items[idx];
@@ -248,13 +247,19 @@ static void fetch_item_prop_async(int32_t slot_idx, uint8_t field) {
     req->slot_idx = slot_idx;
     req->gen = it->gen;
     req->field = field;
+    sd_bus_slot *slot = NULL;
     int r = sd_bus_call_method_async(
-        g_sni.bus, NULL, it->service, it->object_path,
+        g_sni.bus, &slot, it->service, it->object_path,
         "org.freedesktop.DBus.Properties", "Get",
         on_prop_reply, req, "ss",
         "org.kde.StatusNotifierItem", prop_names[field]
     );
-    if (r < 0) free(req);
+    if (r < 0) {
+        free(req);
+    } else if (slot) {
+        sd_bus_slot_set_destroy_callback(slot, free);
+        sd_bus_slot_set_floating(slot, 1);
+    }
 }
 
 static void fetch_item_props_async(int32_t slot_idx) {
@@ -379,7 +384,7 @@ static int method_register_item(sd_bus_message *m, void *userdata, sd_bus_error 
     sd_bus_emit_signal(g_sni.bus, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
                        "StatusNotifierItemRegistered", "s", full);
     if (slot_idx >= 0) fetch_item_props_async(slot_idx);
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
     return reply_r;
 }
 
@@ -655,7 +660,7 @@ bool ziui_sni_init(void) {
                         "org.kde.StatusNotifierItem", "NewIcon",
                         on_item_new_icon, NULL);
 
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
     g_sni.initialized = true;
     return true;
 }
@@ -703,7 +708,7 @@ bool ziui_sni_dispatch(void) {
         ziui_sni_shutdown();
         return true;
     }
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
     bool changed = g_sni.dirty;
     g_sni.dirty = false;
     return changed;
@@ -765,7 +770,7 @@ void ziui_sni_activate(int32_t idx, int32_t x, int32_t y) {
     sd_bus_call_method_async(g_sni.bus, NULL, it->service, it->object_path,
                              "org.kde.StatusNotifierItem", "Activate",
                              NULL, NULL, "ii", x, y);
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
 }
 
 void ziui_sni_context_menu(int32_t idx, int32_t x, int32_t y) {
@@ -775,7 +780,7 @@ void ziui_sni_context_menu(int32_t idx, int32_t x, int32_t y) {
     sd_bus_call_method_async(g_sni.bus, NULL, it->service, it->object_path,
                              "org.kde.StatusNotifierItem", "ContextMenu",
                              NULL, NULL, "ii", x, y);
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
 }
 
 static void strip_mnemonic_underscores(const char *src, char *dst, size_t cap) {
@@ -971,7 +976,7 @@ bool ziui_sni_request_menu_async(int32_t idx) {
         g_sni.menu_req_slot = NULL;
         return false;
     }
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
     return true;
 }
 
@@ -1009,7 +1014,7 @@ void ziui_sni_menu_click(int32_t item_id) {
         NULL, NULL, "isvu",
         item_id, "clicked", "s", "", (uint32_t)time(NULL)
     );
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
 }
 
 bool ziui_notif_pop_event(ZiuiNotifEvent *out) {
@@ -1027,5 +1032,5 @@ void ziui_notif_emit_closed(uint32_t id, uint32_t reason) {
                        "org.freedesktop.Notifications",
                        "NotificationClosed",
                        "uu", id, reason);
-    sd_bus_flush(g_sni.bus);
+    while (sd_bus_process(g_sni.bus, NULL) > 0) {}
 }

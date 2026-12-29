@@ -151,10 +151,11 @@ pub fn renderWindowSwitcherEx(
     if (out_slots) |s| s.* = .{};
     if (state.count == 0) return .cancel;
 
-    if (ctx.input.escape_pressed) return .cancel;
-    if (ctx.input.enter_pressed) {
-        if (state.selectedWindow()) |wid| return .{ .commit = wid };
-        return .cancel;
+    var action: WindowSwitcherAction = .none;
+    if (ctx.input.escape_pressed) {
+        action = .cancel;
+    } else if (ctx.input.enter_pressed) {
+        action = if (state.selectedWindow()) |wid| .{ .commit = wid } else .cancel;
     }
 
     var nav_moved = false;
@@ -168,8 +169,6 @@ pub fn renderWindowSwitcherEx(
 
     ctx.theme.panel_bg.a = 1.0;
     ctx.theme.surface.a = 1.0;
-
-    var action: WindowSwitcherAction = .none;
 
     ctx.beginColumn("sw_root", .{
         .size_x = .{ .grow = 1.0 },

@@ -162,6 +162,7 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
     extern fn ziui_river_init_session_env() void;
     extern fn ziui_river_spawn_terminal() void;
     extern fn ziui_river_spawn_command(cmd: [*]const u8, len: usize, in_terminal: bool) void;
+    extern fn ziui_river_spawn_desktop_exec(exec_str: [*]const u8, len: usize, in_terminal: bool) void;
     extern fn ziui_river_local_clock(out_hour: *i32, out_min: *i32, out_sec: *i32, out_msec: *i32, out_epoch_min: *i64) void;
     extern fn ziui_river_config_watch_init(dir_path: [*]const u8, len: usize) i32;
     extern fn ziui_river_config_watch_drain(fd: i32) bool;
@@ -272,22 +273,69 @@ pub fn spawnCommandDetached(cmd: []const u8, in_terminal: bool) void {
     }
 }
 
+/// Launches a Freedesktop `.desktop` `Exec` command directly via `execvp` (no `/bin/sh -c`).
+pub fn spawnDesktopExecDetached(exec_str: []const u8, in_terminal: bool) void {
+    if (builtin.target.os.tag == .linux and exec_str.len > 0) {
+        linux_ffi.ziui_river_spawn_desktop_exec(exec_str.ptr, exec_str.len, in_terminal);
+    }
+}
+
+/// Wraps `raw` in POSIX single quotes (`'` -> `'\''`) for safe `/bin/sh -c` embedding.
+fn shellSingleQuote(raw: []const u8, out_buf: []u8) ?[]const u8 {
+    var pos: usize = 0;
+    if (pos >= out_buf.len) return null;
+    out_buf[pos] = '\'';
+    pos += 1;
+    for (raw) |c| {
+        if (c == '\'') {
+            if (pos + 4 > out_buf.len) return null;
+            @memcpy(out_buf[pos..][0..4], "'\\''");
+            pos += 4;
+        } else {
+            if (pos + 1 > out_buf.len) return null;
+            out_buf[pos] = c;
+            pos += 1;
+        }
+    }
+    if (pos >= out_buf.len) return null;
+    out_buf[pos] = '\'';
+    pos += 1;
+    return out_buf[0..pos];
+}
+
+fn selfExeDir(exe_buf: []u8) ?[]const u8 {
+    if (builtin.target.os.tag != .linux) return null;
+    const rc = std.os.linux.readlink("/proc/self/exe", exe_buf.ptr, exe_buf.len);
+    if (std.os.linux.errno(rc) != .SUCCESS or rc == 0 or rc > exe_buf.len) return null;
+    const exe_path = exe_buf[0..rc];
+    const slash = std.mem.findScalarLast(u8, exe_path, '/') orelse return null;
+    return exe_path[0..slash];
+}
+
+fn isExecutableFile(path_z: [*:0]const u8) bool {
+    if (builtin.target.os.tag != .linux) return false;
+    const rc = std.os.linux.access(path_z, std.os.linux.X_OK);
+    return std.os.linux.errno(rc) == .SUCCESS;
+}
+
 /// Launches `ziui-settings`, preferring the sibling binary next to the running `ziui-desktop` executable.
 pub fn spawnSettingsDetached() void {
     if (builtin.target.os.tag != .linux) return;
     var exe_buf: [512]u8 = undefined;
-    const rc = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
-    const err = std.os.linux.errno(rc);
-    if (err == .SUCCESS and rc > 0 and rc <= exe_buf.len) {
-        const exe_path = exe_buf[0..rc];
-        if (std.mem.findScalarLast(u8, exe_path, '/')) |slash| {
-            const self_dir = exe_path[0..slash];
-            var cmd_buf: [1024]u8 = undefined;
-            if (std.mem.print(&cmd_buf, "if [ -x '{s}/ziui-settings' ]; then exec '{s}/ziui-settings'; elif command -v ziui-settings >/dev/null 2>&1; then exec ziui-settings; fi", .{ self_dir, self_dir })) |cmd| {
-                spawnCommandDetached(cmd, false);
-                return;
-            } else |_| {}
-        }
+    if (selfExeDir(&exe_buf)) |self_dir| {
+        var path_buf: [600]u8 = undefined;
+        if (std.mem.printSentinel(&path_buf, "{s}/ziui-settings", .{self_dir}, 0)) |sib| {
+            if (isExecutableFile(sib.ptr)) {
+                var q_buf: [1024]u8 = undefined;
+                if (shellSingleQuote(sib, &q_buf)) |quoted| {
+                    var cmd_buf: [1100]u8 = undefined;
+                    if (std.mem.print(&cmd_buf, "exec {s}", .{quoted})) |cmd| {
+                        spawnCommandDetached(cmd, false);
+                        return;
+                    } else |_| {}
+                }
+            }
+        } else |_| {}
     }
     spawnCommandDetached("ziui-settings", false);
 }
@@ -326,23 +374,20 @@ pub fn closeConfigWatch(fd: i32) void {
 pub fn lockScreen() void {
     if (builtin.target.os.tag != .linux) return;
     var exe_buf: [512]u8 = undefined;
-    const rc = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
-    const err = std.os.linux.errno(rc);
-    if (err == .SUCCESS and rc > 0 and rc <= exe_buf.len) {
-        const exe_path = exe_buf[0..rc];
-        if (std.mem.findScalarLast(u8, exe_path, '/')) |slash| {
-            const self_dir = exe_path[0..slash];
-            var cmd_buf: [1024]u8 = undefined;
-            if (std.mem.print(&cmd_buf, "if [ -x '{s}/waylock' ]; then exec '{s}/waylock' -ignore-empty-password; " ++
-                "elif command -v waylock >/dev/null 2>&1; then exec waylock -ignore-empty-password; " ++
-                "elif command -v swaylock >/dev/null 2>&1; then exec swaylock -f; " ++
-                "elif command -v hyprlock >/dev/null 2>&1; then exec hyprlock; " ++
-                "fi", .{ self_dir, self_dir })) |cmd|
-            {
-                spawnCommandDetached(cmd, false);
-                return;
-            } else |_| {}
-        }
+    if (selfExeDir(&exe_buf)) |self_dir| {
+        var path_buf: [600]u8 = undefined;
+        if (std.mem.printSentinel(&path_buf, "{s}/waylock", .{self_dir}, 0)) |sib| {
+            if (isExecutableFile(sib.ptr)) {
+                var q_buf: [1024]u8 = undefined;
+                if (shellSingleQuote(sib, &q_buf)) |quoted| {
+                    var cmd_buf: [1100]u8 = undefined;
+                    if (std.mem.print(&cmd_buf, "exec {s} -ignore-empty-password", .{quoted})) |cmd| {
+                        spawnCommandDetached(cmd, false);
+                        return;
+                    } else |_| {}
+                }
+            }
+        } else |_| {}
     }
     spawnCommandDetached(
         "if command -v waylock >/dev/null 2>&1; then exec waylock -ignore-empty-password; " ++
@@ -353,67 +398,104 @@ pub fn lockScreen() void {
     );
 }
 
-/// Restarts `ziui-idle` (or fallback `swayidle`) with the active lock & screen-off timeouts from `desktop.conf`.
+var tracked_idle_pid: i32 = -1;
+
+extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+
+/// Restarts the tracked `ziui-idle` daemon directly via `fork` + `execvp` (no `pkill` race or shell quoting).
 pub fn applyIdleConfig(lock_sec: i32, screen_off_sec: i32, lock_before_sleep: bool) void {
     if (builtin.target.os.tag != .linux) return;
 
+    stopIdleDaemon();
+
     const clamped_lock = std.math.clamp(lock_sec, 0, 7200);
     const clamped_off = std.math.clamp(screen_off_sec, 0, 7200);
-    if (clamped_lock == 0 and clamped_off == 0 and !lock_before_sleep) {
-        spawnCommandDetached("pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true; pkill -u \"$(id -u)\" -x swayidle 2>/dev/null || true", false);
-        return;
-    }
+    if (clamped_lock == 0 and clamped_off == 0 and !lock_before_sleep) return;
 
     var exe_buf: [512]u8 = undefined;
-    var self_dir: []const u8 = "";
-    const rc = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
-    if (std.os.linux.errno(rc) == .SUCCESS and rc > 0 and rc <= exe_buf.len) {
-        const exe_path = exe_buf[0..rc];
-        if (std.mem.findScalarLast(u8, exe_path, '/')) |slash| {
-            self_dir = exe_path[0..slash];
-        }
+    var idle_bin_buf: [600]u8 = undefined;
+    var idle_bin: [*:0]const u8 = "ziui-idle";
+    var lock_cmd_buf: [1100]u8 = undefined;
+    var lock_cmd: [*:0]const u8 = "waylock -fork-on-lock -ignore-empty-password";
+
+    if (selfExeDir(&exe_buf)) |self_dir| {
+        if (std.mem.printSentinel(&idle_bin_buf, "{s}/ziui-idle", .{self_dir}, 0)) |sib| {
+            if (isExecutableFile(sib.ptr)) idle_bin = sib.ptr;
+        } else |_| {}
+
+        var wl_path_buf: [600]u8 = undefined;
+        if (std.mem.printSentinel(&wl_path_buf, "{s}/waylock", .{self_dir}, 0)) |wl_sib| {
+            if (isExecutableFile(wl_sib.ptr)) {
+                var q_buf: [1024]u8 = undefined;
+                if (shellSingleQuote(wl_sib, &q_buf)) |quoted| {
+                    if (std.mem.printSentinel(&lock_cmd_buf, "{s} -fork-on-lock -ignore-empty-password", .{quoted}, 0)) |lc| {
+                        lock_cmd = lc.ptr;
+                    } else |_| {}
+                }
+            }
+        } else |_| {}
     }
 
-    var cmd_buf: [2048]u8 = undefined;
-    var len: usize = 0;
+    var lock_sec_buf: [16]u8 = undefined;
+    var off_sec_buf: [16]u8 = undefined;
+    var argv: [16:null]?[*:0]const u8 = @splat(null);
+    var argc: usize = 0;
 
-    const p1 = std.mem.print(cmd_buf[len..], "pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true; " ++
-        "pkill -u \"$(id -u)\" -x swayidle 2>/dev/null || true; " ++
-        "IDLE_BIN=''; USE_BUILTIN_DPMS=0; " ++
-        "if [ -n '{s}' ] && [ -x '{s}/ziui-idle' ]; then IDLE_BIN='{s}/ziui-idle'; USE_BUILTIN_DPMS=1; " ++
-        "elif command -v ziui-idle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v ziui-idle)\"; USE_BUILTIN_DPMS=1; " ++
-        "elif command -v swayidle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v swayidle)\"; fi; " ++
-        "[ -n \"$IDLE_BIN\" ] || exit 0; " ++
-        "LOCK_CMD=''; " ++
-        "if [ -n '{s}' ] && [ -x '{s}/waylock' ]; then LOCK_CMD=\"'{s}/waylock' -fork-on-lock -ignore-empty-password\"; " ++
-        "elif command -v waylock >/dev/null 2>&1; then LOCK_CMD='waylock -fork-on-lock -ignore-empty-password'; " ++
-        "elif command -v swaylock >/dev/null 2>&1; then LOCK_CMD='swaylock -f'; " ++
-        "elif command -v hyprlock >/dev/null 2>&1; then LOCK_CMD='hyprlock'; fi; " ++
-        "set -- \"$IDLE_BIN\" -w", .{ self_dir, self_dir, self_dir, self_dir, self_dir, self_dir }) catch return;
-    len += p1.len;
+    argv[argc] = idle_bin;
+    argc += 1;
+    argv[argc] = "-w";
+    argc += 1;
 
     if (clamped_lock > 0) {
-        const p2 = std.mem.print(cmd_buf[len..], "; [ -n \"$LOCK_CMD\" ] && set -- \"$@\" timeout {d} \"$LOCK_CMD\"", .{clamped_lock}) catch return;
-        len += p2.len;
+        const s = std.mem.printSentinel(&lock_sec_buf, "{d}", .{clamped_lock}, 0) catch return;
+        argv[argc] = "timeout";
+        argc += 1;
+        argv[argc] = s.ptr;
+        argc += 1;
+        argv[argc] = lock_cmd;
+        argc += 1;
     }
     if (clamped_off > 0) {
-        const p3 = std.mem.print(cmd_buf[len..], "; if [ \"$USE_BUILTIN_DPMS\" = 1 ]; then set -- \"$@\" timeout {d} '@screen-off' resume '@screen-on'; else set -- \"$@\" timeout {d} 'wlopm --off \"*\" 2>/dev/null || true' resume 'wlopm --on \"*\" 2>/dev/null || true'; fi", .{ clamped_off, clamped_off }) catch return;
-        len += p3.len;
+        const s = std.mem.printSentinel(&off_sec_buf, "{d}", .{clamped_off}, 0) catch return;
+        argv[argc] = "timeout";
+        argc += 1;
+        argv[argc] = s.ptr;
+        argc += 1;
+        argv[argc] = "@screen-off";
+        argc += 1;
+        argv[argc] = "resume";
+        argc += 1;
+        argv[argc] = "@screen-on";
+        argc += 1;
     }
     if (lock_before_sleep) {
-        const p4 = std.mem.print(cmd_buf[len..], "; [ -n \"$LOCK_CMD\" ] && set -- \"$@\" before-sleep \"$LOCK_CMD\"", .{}) catch return;
-        len += p4.len;
+        argv[argc] = "before-sleep";
+        argc += 1;
+        argv[argc] = lock_cmd;
+        argc += 1;
     }
-    const p5 = std.mem.print(cmd_buf[len..], "; [ $# -gt 2 ] && exec \"$@\"", .{}) catch return;
-    len += p5.len;
+    if (argc <= 2) return;
 
-    spawnCommandDetached(cmd_buf[0..len], false);
+    const fork_rc = std.os.linux.fork();
+    if (std.os.linux.errno(fork_rc) != .SUCCESS) return;
+    const pid: i32 = @intCast(fork_rc);
+    if (pid == 0) {
+        _ = std.os.linux.setsid();
+        const empty_mask: std.os.linux.sigset_t = std.os.linux.sigemptyset();
+        _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &empty_mask, null);
+        _ = execvp(idle_bin, &argv);
+        std.os.linux.exit_group(127);
+    }
+    tracked_idle_pid = pid;
 }
 
-/// Stops any running idle daemon owned by the current user on desktop exit.
+/// Stops the tracked `ziui-idle` child process owned by this desktop instance.
 pub fn stopIdleDaemon() void {
     if (builtin.target.os.tag != .linux) return;
-    spawnCommandDetached("pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true", false);
+    if (tracked_idle_pid > 0) {
+        _ = std.os.linux.kill(tracked_idle_pid, std.os.linux.SIG.TERM);
+        tracked_idle_pid = -1;
+    }
 }
 
 /// Captures a full-screen or slurp-selected region screenshot via `grim`, saves it to

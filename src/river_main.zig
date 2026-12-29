@@ -888,7 +888,7 @@ fn reconcileNotificationsAndOsd(
     river: *river_protocol.RiverClient,
     render_pending: bool,
 ) void {
-    const out_r = wm.primaryOutputRect();
+    const out_r = wm.outputRect(wm.activeOutput());
     const cur_notif_rect = notif_center.notifRect(out_r);
     notif_host.syncRect(cur_notif_rect, shared, allocator, 64, wm, host, river);
     if (notif_host.surf_id) |ns| {
@@ -1109,7 +1109,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
             // Keep open Wi-Fi list synced after async radio toggle, scan, or connect (skip while typing password)
-            if (popup.activeKind() == .wifi_panel and popup.sp_state.wifi_selected_idx == null) {
+            if (popup.activeKind() == .wifi_panel and !popup.sp_state.hasWifiSelection()) {
                 status.refreshWifiWith(timer_due);
                 popup.dirty = true;
             }
@@ -1158,65 +1158,66 @@ pub fn main(init: std.process.Init) !void {
             wp.drainWakeFd();
         }
         if (extra_ready[2] and river_protocol.drainConfigWatch(cfg_watch_fd)) {
-            const new_cfg = wallpaper_host.loadWallpaperConfig(io, env_map);
-            const prev_cfg = wp.cfg;
-            wp.cfg = new_cfg;
-            var icons_reset_needed = false;
-            if (new_cfg.theme_mode != prev_cfg.theme_mode or new_cfg.accent_color != prev_cfg.accent_color) {
-                if (new_cfg.theme_mode != prev_cfg.theme_mode) {
-                    shared.setThemeMode(new_cfg.theme_mode);
-                    icon_loader.setThemeMode(new_cfg.theme_mode);
+            if (wallpaper_host.loadWallpaperConfigOpt(io, env_map)) |new_cfg| {
+                const prev_cfg = wp.cfg;
+                wp.cfg = new_cfg;
+                var icons_reset_needed = false;
+                if (new_cfg.theme_mode != prev_cfg.theme_mode or new_cfg.accent_color != prev_cfg.accent_color) {
+                    if (new_cfg.theme_mode != prev_cfg.theme_mode) {
+                        shared.setThemeMode(new_cfg.theme_mode);
+                        icon_loader.setThemeMode(new_cfg.theme_mode);
+                        icons_reset_needed = true;
+                    }
+                    if (new_cfg.accent_color != prev_cfg.accent_color) {
+                        shared.setAccentColor(new_cfg.accent_color);
+                    }
+                    wm.taskbar_dirty = true;
+                    wm.manage_dirty = true;
+                    notif_host.dirty = true;
+                    osd_host.dirty = true;
+                    if (popup.isOpen()) popup.dirty = true;
+                    for (wm.z_order[0..wm.z_len]) |wid| {
+                        if (wm.getWindow(wid)) |w| w.titlebar_dirty = true;
+                    }
+                }
+                const new_tb_h = std.math.clamp(new_cfg.taskbar_height, 32, 52);
+                if (new_tb_h != wm.taskbar_h) {
+                    wm.onTaskbarHeightChanged(new_tb_h);
+                    if (popup.isOpen()) popup.dirty = true;
+                }
+                popup.fade_out_sec = @as(f64, @floatFromInt(std.math.clamp(new_cfg.popup_fade_ms, 0, 500))) / 1000.0;
+                wm.window_anim_ms = std.math.clamp(new_cfg.window_anim_ms, 0, 350);
+                const outputs_changed = !new_cfg.outputConfigsEqual(&prev_cfg);
+                const scale_changed = new_cfg.display_scale >= 1.0 and @abs(new_cfg.display_scale - prev_cfg.display_scale) > 0.005;
+                if (outputs_changed or scale_changed) {
+                    applyDisplayConfigFromWallpaper(&new_cfg);
+                }
+                if (!new_cfg.inputConfigsEqual(&prev_cfg)) {
+                    applyInputConfigFromWallpaper(&new_cfg);
+                }
+                if (!new_cfg.powerConfigsEqual(&prev_cfg)) {
+                    river_protocol.applyIdleConfig(new_cfg.power_lock_sec, new_cfg.power_screen_off_sec, new_cfg.power_lock_before_sleep);
+                }
+                if (!std.mem.eql(u8, new_cfg.iconThemeSlice(), prev_cfg.iconThemeSlice())) {
+                    icon_loader.setPreferredTheme(io, new_cfg.iconThemeSlice());
                     icons_reset_needed = true;
                 }
-                if (new_cfg.accent_color != prev_cfg.accent_color) {
-                    shared.setAccentColor(new_cfg.accent_color);
+                if (icons_reset_needed) {
+                    icons.clear();
+                    status.syncTrayIcons(&icons);
+                    popup.invalidateAppIcons();
+                    wm.taskbar_dirty = true;
+                    if (popup.isOpen()) popup.dirty = true;
                 }
-                wm.taskbar_dirty = true;
-                wm.manage_dirty = true;
-                notif_host.dirty = true;
-                osd_host.dirty = true;
-                if (popup.isOpen()) popup.dirty = true;
-                for (wm.z_order[0..wm.z_len]) |wid| {
-                    if (wm.getWindow(wid)) |w| w.titlebar_dirty = true;
-                }
+                const wp_changed = new_cfg.mode != prev_cfg.mode or
+                    new_cfg.fit != prev_cfg.fit or
+                    new_cfg.color != prev_cfg.color or
+                    new_cfg.use_theme_color != prev_cfg.use_theme_color or
+                    !std.mem.eql(u8, new_cfg.pathSlice(), prev_cfg.pathSlice()) or
+                    (new_cfg.theme_mode != prev_cfg.theme_mode and new_cfg.use_theme_color and
+                        (new_cfg.mode == .solid or new_cfg.fit == .contain or new_cfg.fit == .center));
+                if (wp_changed) wp.dirty = true;
             }
-            const new_tb_h = std.math.clamp(new_cfg.taskbar_height, 32, 52);
-            if (new_tb_h != wm.taskbar_h) {
-                wm.onTaskbarHeightChanged(new_tb_h);
-                if (popup.isOpen()) popup.dirty = true;
-            }
-            popup.fade_out_sec = @as(f64, @floatFromInt(std.math.clamp(new_cfg.popup_fade_ms, 0, 500))) / 1000.0;
-            wm.window_anim_ms = std.math.clamp(new_cfg.window_anim_ms, 0, 350);
-            const outputs_changed = !new_cfg.outputConfigsEqual(&prev_cfg);
-            const scale_changed = new_cfg.display_scale >= 1.0 and @abs(new_cfg.display_scale - prev_cfg.display_scale) > 0.005;
-            if (outputs_changed or scale_changed) {
-                applyDisplayConfigFromWallpaper(&new_cfg);
-            }
-            if (!new_cfg.inputConfigsEqual(&prev_cfg)) {
-                applyInputConfigFromWallpaper(&new_cfg);
-            }
-            if (!new_cfg.powerConfigsEqual(&prev_cfg)) {
-                river_protocol.applyIdleConfig(new_cfg.power_lock_sec, new_cfg.power_screen_off_sec, new_cfg.power_lock_before_sleep);
-            }
-            if (!std.mem.eql(u8, new_cfg.iconThemeSlice(), prev_cfg.iconThemeSlice())) {
-                icon_loader.setPreferredTheme(io, new_cfg.iconThemeSlice());
-                icons_reset_needed = true;
-            }
-            if (icons_reset_needed) {
-                icons.clear();
-                status.syncTrayIcons(&icons);
-                popup.invalidateAppIcons();
-                wm.taskbar_dirty = true;
-                if (popup.isOpen()) popup.dirty = true;
-            }
-            const wp_changed = new_cfg.mode != prev_cfg.mode or
-                new_cfg.fit != prev_cfg.fit or
-                new_cfg.color != prev_cfg.color or
-                new_cfg.use_theme_color != prev_cfg.use_theme_color or
-                !std.mem.eql(u8, new_cfg.pathSlice(), prev_cfg.pathSlice()) or
-                (new_cfg.theme_mode != prev_cfg.theme_mode and new_cfg.use_theme_color and
-                    (new_cfg.mode == .solid or new_cfg.fit == .contain or new_cfg.fit == .center));
-            if (wp_changed) wp.dirty = true;
         }
         if (extra_ready[1]) {
             sys_status.workerDrain();

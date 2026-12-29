@@ -199,12 +199,14 @@ const SettingsApp = struct {
     last_sys_poll: f32 = 0.0,
 
     // Network state
-    wifi_selected_idx: ?usize = null,
+    wifi_selected_ssid_buf: [64]u8 = @splat(0),
+    wifi_selected_ssid_len: usize = 0,
     wifi_pwd_buf: [128]u8 = @splat(0),
     wifi_pwd_len: usize = 0,
 
     // Bluetooth state
-    bt_selected_idx: ?usize = null,
+    bt_selected_path_buf: [128]u8 = @splat(0),
+    bt_selected_path_len: usize = 0,
     bt_discovery_started: bool = false,
 
     // Debounced config write for continuous sliders
@@ -277,6 +279,68 @@ const SettingsApp = struct {
         self.pending_save_at = self.ui_ctx.elapsed_time + 0.12;
     }
 
+    fn hasWifiSelection(self: *const SettingsApp) bool {
+        return self.wifi_selected_ssid_len > 0;
+    }
+
+    fn clearWifiPassword(self: *SettingsApp) void {
+        std.crypto.secureZero(u8, &self.wifi_pwd_buf);
+        self.wifi_pwd_len = 0;
+    }
+
+    fn clearWifiSelection(self: *SettingsApp) void {
+        self.wifi_selected_ssid_len = 0;
+        self.clearWifiPassword();
+    }
+
+    fn selectWifiSsid(self: *SettingsApp, ssid: []const u8) void {
+        if (self.isWifiSelected(ssid)) return;
+        const n = @min(ssid.len, self.wifi_selected_ssid_buf.len);
+        @memcpy(self.wifi_selected_ssid_buf[0..n], ssid[0..n]);
+        self.wifi_selected_ssid_len = n;
+        self.clearWifiPassword();
+    }
+
+    fn isWifiSelected(self: *const SettingsApp, ssid: []const u8) bool {
+        return self.wifi_selected_ssid_len > 0 and
+            std.mem.eql(u8, self.wifi_selected_ssid_buf[0..self.wifi_selected_ssid_len], ssid);
+    }
+
+    fn findSelectedWifi(self: *SettingsApp) ?usize {
+        if (self.wifi_selected_ssid_len == 0) return null;
+        const sel = self.wifi_selected_ssid_buf[0..self.wifi_selected_ssid_len];
+        for (0..self.status.wifi_count) |i| {
+            if (std.mem.eql(u8, self.status.wifi_nets[i].ssidSlice(), sel)) return i;
+        }
+        self.clearWifiSelection();
+        return null;
+    }
+
+    fn clearBtSelection(self: *SettingsApp) void {
+        self.bt_selected_path_len = 0;
+    }
+
+    fn selectBtPath(self: *SettingsApp, path: []const u8) void {
+        const n = @min(path.len, self.bt_selected_path_buf.len);
+        @memcpy(self.bt_selected_path_buf[0..n], path[0..n]);
+        self.bt_selected_path_len = n;
+    }
+
+    fn isBtSelected(self: *const SettingsApp, path: []const u8) bool {
+        return self.bt_selected_path_len > 0 and
+            std.mem.eql(u8, self.bt_selected_path_buf[0..self.bt_selected_path_len], path);
+    }
+
+    fn findSelectedBt(self: *SettingsApp) ?usize {
+        if (self.bt_selected_path_len == 0) return null;
+        const sel = self.bt_selected_path_buf[0..self.bt_selected_path_len];
+        for (0..self.status.bt_count) |i| {
+            if (std.mem.eql(u8, self.status.bt_devices[i].pathSlice(), sel)) return i;
+        }
+        self.clearBtSelection();
+        return null;
+    }
+
     fn saveConfig(self: *SettingsApp, show_toast: bool) void {
         self.pending_save_dirty = false;
         const io = self.io orelse return;
@@ -285,12 +349,13 @@ const SettingsApp = struct {
         if (dir.len == 0 or file.len == 0) return;
 
         std.Io.Dir.cwd().createDirPath(io, dir) catch return;
-        var out_buf: [2048]u8 = undefined;
+        var out_buf: [4096]u8 = undefined;
         const text = wallpaper.formatConfig(&self.cfg, &out_buf);
         if (text.len == 0) return;
 
-        var tmp_buf: [544]u8 = undefined;
-        const tmp_path = ziui.formatLabel(&tmp_buf, "{s}.tmp", .{file}, "");
+        const pid: i32 = if (builtin.target.os.tag == .linux) @intCast(std.os.linux.getpid()) else 0;
+        var tmp_buf: [560]u8 = undefined;
+        const tmp_path = ziui.formatLabel(&tmp_buf, "{s}.tmp.{d}", .{ file, pid }, "");
         if (tmp_path.len > 0) {
             std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = text }) catch {
                 std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text }) catch return;
@@ -298,6 +363,7 @@ const SettingsApp = struct {
                 return;
             };
             std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), file, io) catch {
+                std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
                 std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text }) catch return;
             };
             if (show_toast) self.ui_ctx.showToast("Settings applied", .success, 1.5);
@@ -685,9 +751,11 @@ fn buildSidebar(ctx: *ziui.Context) void {
                 _ = app.status.refreshSystem();
                 app.refreshOutputs();
             } else if (item.tab == @backingInt(Page.network) and builtin.target.os.tag == .linux) {
+                app.clearWifiSelection();
                 _ = app.status.refreshSystem();
                 app.status.refreshWifi();
             } else if (item.tab == @backingInt(Page.bluetooth) and builtin.target.os.tag == .linux) {
+                app.clearBtSelection();
                 app.status.refreshBluetooth();
             } else if (item.tab == @backingInt(Page.power) and builtin.target.os.tag == .linux) {
                 _ = app.status.refreshSystem();
@@ -1335,13 +1403,13 @@ fn buildNetworkPage(ctx: *ziui.Context) void {
             sys_status.setWifiEnabled(wifi_en);
             app.status.wifi_enabled = wifi_en;
             if (!wifi_en) app.status.wifi_count = 0;
-            app.wifi_selected_idx = null;
-            app.wifi_pwd_len = 0;
+            app.clearWifiSelection();
         }
         _ = ctx.tree.acquireNode("net_sp", .{ .kind = .container, .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
         if (ctx.button("Rescan##net_rescan", false)) {
             sys_status.triggerWifiRescan();
             app.status.refreshWifi();
+            app.clearWifiSelection();
         }
         ctx.endContainer();
     } else {
@@ -1380,12 +1448,11 @@ fn buildNetworkPage(ctx: *ziui.Context) void {
                 }, net.ssidSlice());
                 var rid_buf: [24]u8 = undefined;
                 const rid = ziui.formatLabel(&rid_buf, "net_r_{d}", .{i}, "net_r");
-                const selected = (app.wifi_selected_idx == i);
+                const selected = app.isWifiSelected(net.ssidSlice());
                 const res = ctx.selectableRow(rid, row_lbl, selected or net.in_use);
                 if (res.clicked and !net.in_use) {
                     if (net.secured) {
-                        app.wifi_selected_idx = i;
-                        app.wifi_pwd_len = 0;
+                        app.selectWifiSsid(net.ssidSlice());
                     } else {
                         sys_status.connectWifi(net.ssidSlice(), "");
                         ctx.showToast("Connecting...", .accent, 1.8);
@@ -1395,30 +1462,27 @@ fn buildNetworkPage(ctx: *ziui.Context) void {
             ctx.endScrollArea();
         }
 
-        if (app.wifi_selected_idx) |sel_i| {
-            if (sel_i < app.status.wifi_count) {
-                ctx.beginRow("net_pwd_row", .{
-                    .size_x = .{ .grow = 1.0 },
-                    .size_y = .{ .pixels = 28.0 },
-                    .gap = 8,
-                });
-                _ = ctx.searchInput("##net_pwd", "Wi-Fi password...", &app.wifi_pwd_buf, &app.wifi_pwd_len);
-                ctx.beginRow("net_conn_box", .{
-                    .size_x = .{ .pixels = 96.0 },
-                    .size_y = .{ .pixels = 28.0 },
-                });
-                if (ctx.button("Connect##net_conn", true)) {
-                    sys_status.connectWifi(
-                        app.status.wifi_nets[sel_i].ssidSlice(),
-                        app.wifi_pwd_buf[0..app.wifi_pwd_len],
-                    );
-                    app.wifi_selected_idx = null;
-                    app.wifi_pwd_len = 0;
-                    ctx.showToast("Connecting...", .accent, 1.8);
-                }
-                ctx.endContainer();
-                ctx.endContainer();
+        if (app.findSelectedWifi()) |sel_i| {
+            ctx.beginRow("net_pwd_row", .{
+                .size_x = .{ .grow = 1.0 },
+                .size_y = .{ .pixels = 28.0 },
+                .gap = 8,
+            });
+            _ = ctx.searchInput("##net_pwd", "Wi-Fi password...", &app.wifi_pwd_buf, &app.wifi_pwd_len);
+            ctx.beginRow("net_conn_box", .{
+                .size_x = .{ .pixels = 96.0 },
+                .size_y = .{ .pixels = 28.0 },
+            });
+            if (ctx.button("Connect##net_conn", true)) {
+                sys_status.connectWifi(
+                    app.status.wifi_nets[sel_i].ssidSlice(),
+                    app.wifi_pwd_buf[0..app.wifi_pwd_len],
+                );
+                app.clearWifiSelection();
+                ctx.showToast("Connecting...", .accent, 1.8);
             }
+            ctx.endContainer();
+            ctx.endContainer();
         }
         ctx.endContainer();
     }
@@ -1480,7 +1544,7 @@ fn buildBluetoothPage(ctx: *ziui.Context) void {
             app.status.bt_discovering = false;
             app.status.bt_connected_count = 0;
             app.bt_discovery_started = false;
-            app.bt_selected_idx = null;
+            app.clearBtSelection();
         }
     }
     _ = ctx.tree.acquireNode("bt_sp", .{ .kind = .container, .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
@@ -1546,51 +1610,53 @@ fn buildBluetoothPage(ctx: *ziui.Context) void {
                 }, dev.nameSlice());
                 var rid_buf: [24]u8 = undefined;
                 const rid = ziui.formatLabel(&rid_buf, "bt_r_{d}", .{i}, "bt_r");
-                const selected = (app.bt_selected_idx == i);
+                const selected = app.isBtSelected(dev.pathSlice());
                 if (ctx.selectableRow(rid, row_lbl, selected or dev.connected).clicked) {
-                    app.bt_selected_idx = if (selected) null else i;
+                    if (selected) {
+                        app.clearBtSelection();
+                    } else {
+                        app.selectBtPath(dev.pathSlice());
+                    }
                 }
             }
             ctx.endScrollArea();
         }
 
-        if (app.bt_selected_idx) |sel_i| {
-            if (sel_i < app.status.bt_count) {
-                const dev = &app.status.bt_devices[sel_i];
-                ctx.beginRow("bt_act_row", .{
-                    .size_x = .{ .grow = 1.0 },
-                    .size_y = .{ .pixels = 30.0 },
-                    .gap = 8,
-                });
-                if (dev.connected) {
-                    if (ctx.button("Disconnect##bt_disc", false)) {
-                        sys_status.disconnectBluetoothDevice(dev.pathSlice());
-                        app.status.bt_busy = true;
-                        ctx.showToast("Disconnecting...", .neutral, 1.5);
-                    }
-                } else if (dev.paired) {
-                    if (ctx.button("Connect##bt_conn", true)) {
-                        sys_status.connectBluetoothDevice(dev.pathSlice());
-                        app.status.bt_busy = true;
-                        ctx.showToast("Connecting...", .accent, 1.8);
-                    }
-                } else {
-                    if (ctx.button("Pair & Connect##bt_pair", true)) {
-                        sys_status.pairBluetoothDevice(dev.pathSlice());
-                        app.status.bt_busy = true;
-                        ctx.showToast("Pairing...", .accent, 2.0);
-                    }
+        if (app.findSelectedBt()) |sel_i| {
+            const dev = &app.status.bt_devices[sel_i];
+            ctx.beginRow("bt_act_row", .{
+                .size_x = .{ .grow = 1.0 },
+                .size_y = .{ .pixels = 30.0 },
+                .gap = 8,
+            });
+            if (dev.connected) {
+                if (ctx.button("Disconnect##bt_disc", false)) {
+                    sys_status.disconnectBluetoothDevice(dev.pathSlice());
+                    app.status.bt_busy = true;
+                    ctx.showToast("Disconnecting...", .neutral, 1.5);
                 }
-                if (dev.paired) {
-                    if (ctx.button("Forget Device##bt_forget", false)) {
-                        sys_status.removeBluetoothDevice(dev.pathSlice());
-                        app.status.bt_busy = true;
-                        app.bt_selected_idx = null;
-                        ctx.showToast("Removing device...", .neutral, 1.5);
-                    }
+            } else if (dev.paired) {
+                if (ctx.button("Connect##bt_conn", true)) {
+                    sys_status.connectBluetoothDevice(dev.pathSlice());
+                    app.status.bt_busy = true;
+                    ctx.showToast("Connecting...", .accent, 1.8);
                 }
-                ctx.endContainer();
+            } else {
+                if (ctx.button("Pair & Connect##bt_pair", true)) {
+                    sys_status.pairBluetoothDevice(dev.pathSlice());
+                    app.status.bt_busy = true;
+                    ctx.showToast("Pairing...", .accent, 2.0);
+                }
             }
+            if (dev.paired) {
+                if (ctx.button("Forget Device##bt_forget", false)) {
+                    sys_status.removeBluetoothDevice(dev.pathSlice());
+                    app.status.bt_busy = true;
+                    app.clearBtSelection();
+                    ctx.showToast("Removing device...", .neutral, 1.5);
+                }
+            }
+            ctx.endContainer();
         }
         ctx.endContainer(); // bt_list_card
     }
@@ -1913,22 +1979,6 @@ fn buildShortcutsPage(ctx: *ziui.Context) void {
 }
 
 fn buildSettingsUi(fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void {
-    if (builtin.target.os.tag == .linux) {
-        if (app.ui_ctx.elapsed_time - app.last_sys_poll >= 2.0) {
-            app.last_sys_poll = app.ui_ctx.elapsed_time;
-            if (app.status.refreshSystemWith(true)) {
-                if (app.ui_ctx.active_key == 0) {
-                    app.vol_pct = std.math.clamp(app.status.audio_pct, 0, 100);
-                }
-            }
-            if (app.shell.active_tab == @backingInt(Page.network) and app.wifi_selected_idx == null) {
-                app.status.refreshWifiWith(true);
-            } else if (app.shell.active_tab == @backingInt(Page.bluetooth)) {
-                app.status.refreshBluetoothWith(true);
-            }
-        }
-    }
-
     if (app.pending_save_dirty and app.ui_ctx.elapsed_time >= app.pending_save_at) {
         app.saveConfig(false);
     }
@@ -2081,7 +2131,7 @@ fn runLinuxMultiSurface() !void {
                 }
                 bg_dirty = true;
             }
-            if (app.shell.active_tab == @backingInt(Page.network) and app.wifi_selected_idx == null) {
+            if (app.shell.active_tab == @backingInt(Page.network) and !app.hasWifiSelection()) {
                 app.status.refreshWifiWith(bg_due);
             } else if (app.shell.active_tab == @backingInt(Page.bluetooth)) {
                 app.status.refreshBluetoothWith(bg_due);

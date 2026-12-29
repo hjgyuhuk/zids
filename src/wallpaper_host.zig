@@ -474,13 +474,18 @@ fn configDirAndFile(env_map: *const std.process.Environ.Map, dir_buf: []u8, file
     return null;
 }
 
-pub fn loadWallpaperConfig(io: std.Io, env_map: *const std.process.Environ.Map) wallpaper.WallpaperConfig {
+pub fn loadWallpaperConfigOpt(io: std.Io, env_map: *const std.process.Environ.Map) ?wallpaper.WallpaperConfig {
     var dir_buf: [512]u8 = undefined;
     var file_buf: [512]u8 = undefined;
-    const paths = configDirAndFile(env_map, &dir_buf, &file_buf) orelse return .{};
-    var read_buf: [4096]u8 = undefined;
-    const data = std.Io.Dir.cwd().readFile(io, paths.file, &read_buf) catch return .{};
+    const paths = configDirAndFile(env_map, &dir_buf, &file_buf) orelse return null;
+    var read_buf: [8192]u8 = undefined;
+    const data = std.Io.Dir.cwd().readFile(io, paths.file, &read_buf) catch return null;
+    if (std.mem.trim(u8, data, " \t\r\n").len == 0) return null;
     return wallpaper.parseConfig(data);
+}
+
+pub fn loadWallpaperConfig(io: std.Io, env_map: *const std.process.Environ.Map) wallpaper.WallpaperConfig {
+    return loadWallpaperConfigOpt(io, env_map) orelse .{};
 }
 
 pub fn saveWallpaperConfig(io: std.Io, env_map: *const std.process.Environ.Map, cfg: *const wallpaper.WallpaperConfig) void {
@@ -488,12 +493,13 @@ pub fn saveWallpaperConfig(io: std.Io, env_map: *const std.process.Environ.Map, 
     var file_buf: [512]u8 = undefined;
     const paths = configDirAndFile(env_map, &dir_buf, &file_buf) orelse return;
     std.Io.Dir.cwd().createDirPath(io, paths.dir) catch return;
-    var out_buf: [2048]u8 = undefined;
+    var out_buf: [4096]u8 = undefined;
     const text = wallpaper.formatConfig(cfg, &out_buf);
     if (text.len == 0) return;
 
-    var tmp_buf: [544]u8 = undefined;
-    const tmp_path = ziui.formatLabel(&tmp_buf, "{s}.tmp", .{paths.file}, "");
+    const pid: i32 = if (builtin.target.os.tag == .linux) @intCast(std.os.linux.getpid()) else 0;
+    var tmp_buf: [560]u8 = undefined;
+    const tmp_path = ziui.formatLabel(&tmp_buf, "{s}.tmp.{d}", .{ paths.file, pid }, "");
     if (tmp_path.len > 0) {
         std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = text }) catch return;
         std.Io.Dir.rename(std.Io.Dir.cwd(), tmp_path, std.Io.Dir.cwd(), paths.file, io) catch {

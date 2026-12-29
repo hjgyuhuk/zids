@@ -88,8 +88,9 @@ pub fn renderStartMenuEx(
 ) StartMenuAction {
     if (out_slots) |slots| slots.* = .{};
     const popup_active = (ctx.open_popup_key != 0);
+    var action: StartMenuAction = .none;
     if (ctx.input.escape_pressed and ctx.input.preedit_len == 0 and !popup_active) {
-        return .close;
+        action = .close;
     }
 
     // Render popup surfaces at full opacity immediately to avoid background/foreground fade mismatch
@@ -122,12 +123,10 @@ pub fn renderStartMenuEx(
         } else if (ctx.input.down_pressed and state.selected_idx + 1 < filtered_count) {
             state.selected_idx += 1;
             nav_moved = true;
-        } else if (ctx.input.enter_pressed) {
-            return .{ .launch = filtered[state.selected_idx] };
+        } else if (ctx.input.enter_pressed and action == .none) {
+            action = .{ .launch = filtered[state.selected_idx] };
         }
     }
-
-    var action: StartMenuAction = .none;
 
     ctx.beginColumn("sm_root", .{
         .size_x = .{ .grow = 1.0 },

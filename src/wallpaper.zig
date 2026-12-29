@@ -393,7 +393,7 @@ pub fn formatConfig(cfg: *const WallpaperConfig, out_buf: []u8) []const u8 {
     else
         "auto";
 
-    const head = style.formatLabel(
+    const head = std.mem.print(
         out_buf,
         "theme.mode={s}\ntheme.accent={s}\nwallpaper.mode={s}\nwallpaper.fit={s}\nwallpaper.color={s}\nwallpaper.path={s}\ndesktop.taskbar_height={d}\ndesktop.popup_fade_ms={d}\ndesktop.window_anim_ms={d}\ndesktop.icon_theme={s}\ndesktop.display_scale={s}\ninput.tap_to_click={s}\ninput.natural_scroll={s}\ninput.disable_while_typing={s}\ninput.accel_profile={s}\ninput.pointer_accel={d:.2}\ninput.kb_repeat_rate={d}\ninput.kb_repeat_delay={d}\npower.lock_sec={d}\npower.screen_off_sec={d}\npower.lock_before_sleep={s}\n",
         .{
@@ -419,12 +419,10 @@ pub fn formatConfig(cfg: *const WallpaperConfig, out_buf: []u8) []const u8 {
             std.math.clamp(cfg.power_screen_off_sec, 0, 7200),
             if (cfg.power_lock_before_sleep) "true" else "false",
         },
-        "",
-    );
+    ) catch return "";
     var len: usize = head.len;
     for (cfg.output_cfgs[0..cfg.output_cfg_count]) |oc| {
-        if (len >= out_buf.len) break;
-        const line = style.formatLabel(
+        const line = std.mem.print(
             out_buf[len..],
             "display.{s}={s},{d},{d},{d:.2}\n",
             .{
@@ -434,8 +432,7 @@ pub fn formatConfig(cfg: *const WallpaperConfig, out_buf: []u8) []const u8 {
                 oc.y,
                 std.math.clamp(oc.scale, 1.0, 3.0),
             },
-            "",
-        );
+        ) catch return "";
         len += line.len;
     }
     return out_buf[0..len];
