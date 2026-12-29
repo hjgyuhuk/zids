@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=ziui Desktop (River)
+Comment=Lightweight Zig Wayland desktop environment powered by River
+Exec=/usr/local/bin/ziui-session.sh
+Type=Application
+DesktopNames=ziui

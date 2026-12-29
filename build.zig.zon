@@ -1,0 +1,25 @@
+.{
+    .name = .zids,
+    .version = "0.1.0",
+    .fingerprint = 0xaa5de16ec44388d0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .ziui = .{
+            .url = "git+https://github.com/hjgyuhuk/ziui#f2221b61dd28bdb40eb1b9dfa8816577440a7662",
+            .hash = "ziui-0.1.0-mxve8rVXDgBFPS6AXV8LKe_DKMEty5IxGjjG-1kHcm-Q",
+        },
+        .zigimg = .{
+            .url = "git+https://github.com/zigimg/zigimg.git#7bc6e14b9af263ba28b6ff9cc02c1bc456363bd3",
+            .hash = "zigimg-0.1.0-8_eo2k2sGAA2W-wzlu9NVeIXOhzDrOde9ZiRoHsv15FN",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "README.md",
+        "doc",
+        "scripts",
+        "src",
+        "vendor",
+    },
+}

@@ -1,0 +1,26 @@
+# zids — ziui Desktop System
+
+A lightweight, native Wayland desktop environment for [River](https://codeberg.org/river/river) (0.5.x+), built in Zig `0.17.1` on top of the standalone [`ziui`](https://github.com/hjgyuhuk/ziui) GUI library.
+
+## Components
+
+- **`ziui-desktop`** (`src/river_main.zig`, Linux): River window manager (`river-window-management-v1`, `river-xkb-bindings-v1`, `river-libinput-config-v1`, `river-input-management-v1`) + multi-monitor taskbars, SSD titlebars, Aero Snap & window animations, fullscreen mode, Start Menu, Alt+Tab switcher, SNI tray, Audio/Wi-Fi/Bluetooth/Battery panels, notifications & OSD, and `wl_shm` wallpaper host.
+- **`ziui-settings`** (`src/settings_app.zig`, cross-platform UI + live Linux desktop sync): Standalone desktop settings app covering Appearance, Wallpaper, Sound, Display, Input, Network, Bluetooth, and Keyboard Shortcuts.
+- **`scripts/ziui-session.sh` & `scripts/ziui-desktop.desktop`**: Ready-to-use `greetd` / Wayland session launcher with optional `polkit`, `fcitx5`, `swayidle`, and `xdg-desktop-portal` startup.
+
+## Build & Verify
+
+```bash
+# Cross-platform unit tests & ziui-settings build
+zig build test
+zig build
+
+# Cross-compile ziui-settings for Windows
+zig build -Dtarget=x86_64-windows
+
+# Linux (builds both ziui-desktop and ziui-settings)
+zig build -Dvulkan=true   # default Vulkan 2D backend
+zig build -Dvulkan=false  # GLES3/EGL fallback backend
+```
+
+See [doc/RIVER_DESKTOP.md](doc/RIVER_DESKTOP.md) for architecture details and `greetd` deployment instructions.
