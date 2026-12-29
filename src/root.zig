@@ -11,6 +11,7 @@ pub const sys_status = @import("sys_status.zig");
 pub const status_panel = @import("status_panel.zig");
 pub const notifications = @import("notifications.zig");
 pub const wallpaper = @import("wallpaper.zig");
+pub const idle_config = @import("idle/config.zig");
 
 test {
     _ = wm_state;
@@ -25,4 +26,5 @@ test {
     _ = status_panel;
     _ = notifications;
     _ = wallpaper;
+    _ = idle_config;
 }

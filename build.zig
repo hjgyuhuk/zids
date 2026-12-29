@@ -54,6 +54,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const use_vulkan = b.option(bool, "vulkan", "Use Vulkan 2D backend for Linux Wayland multi-surface & ziui-settings (default: true)") orelse true;
     const build_waylock = b.option(bool, "waylock", "Build bundled waylock screen locker on Linux (default: true)") orelse true;
+    const build_idle = b.option(bool, "idle", "Build bundled ziui-idle daemon on Linux (default: true)") orelse true;
 
     const build_opts = b.addOptions();
     build_opts.addOption(bool, "use_vulkan", use_vulkan);
@@ -200,6 +201,36 @@ pub fn build(b: *std.Build) void {
                 b.installArtifact(waylock_exe);
                 b.installLibFile("vendor/waylock/pam.d/waylock", "pam.d/waylock");
             }
+        }
+
+        // Bundled Zig idle daemon (ext-idle-notify-v1 + systemd-logind)
+        if (build_idle) {
+            const idle_opts = b.addOptions();
+            idle_opts.addOption([]const u8, "version", "0.1.0");
+
+            const idle_scanner = Scanner.create(b, .{});
+            idle_scanner.addSystemProtocol("staging/ext-idle-notify/ext-idle-notify-v1.xml");
+            idle_scanner.generate("wl_seat", 2);
+            idle_scanner.generate("ext_idle_notifier_v1", 2);
+
+            const idle_wayland_mod = b.createModule(.{ .root_source_file = idle_scanner.result });
+            const idle_mod = b.createModule(.{
+                .root_source_file = b.path("src/idle/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            });
+            idle_mod.addOptions("build_options", idle_opts);
+            idle_mod.addImport("wayland", idle_wayland_mod);
+            idle_mod.linkSystemLibrary("wayland-client", .{});
+            idle_mod.linkSystemLibrary("libsystemd", .{});
+
+            const idle_exe = b.addExecutable(.{
+                .name = "ziui-idle",
+                .root_module = idle_mod,
+            });
+            idle_exe.linker_allow_shlib_undefined = true;
+            b.installArtifact(idle_exe);
         }
     }
 
