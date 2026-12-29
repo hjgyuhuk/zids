@@ -379,9 +379,9 @@ pub fn applyIdleConfig(lock_sec: i32, screen_off_sec: i32, lock_before_sleep: bo
 
     const p1 = std.mem.print(cmd_buf[len..], "pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true; " ++
         "pkill -u \"$(id -u)\" -x swayidle 2>/dev/null || true; " ++
-        "IDLE_BIN=''; " ++
-        "if [ -n '{s}' ] && [ -x '{s}/ziui-idle' ]; then IDLE_BIN='{s}/ziui-idle'; " ++
-        "elif command -v ziui-idle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v ziui-idle)\"; " ++
+        "IDLE_BIN=''; USE_BUILTIN_DPMS=0; " ++
+        "if [ -n '{s}' ] && [ -x '{s}/ziui-idle' ]; then IDLE_BIN='{s}/ziui-idle'; USE_BUILTIN_DPMS=1; " ++
+        "elif command -v ziui-idle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v ziui-idle)\"; USE_BUILTIN_DPMS=1; " ++
         "elif command -v swayidle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v swayidle)\"; fi; " ++
         "[ -n \"$IDLE_BIN\" ] || exit 0; " ++
         "LOCK_CMD=''; " ++
@@ -397,7 +397,7 @@ pub fn applyIdleConfig(lock_sec: i32, screen_off_sec: i32, lock_before_sleep: bo
         len += p2.len;
     }
     if (clamped_off > 0) {
-        const p3 = std.mem.print(cmd_buf[len..], "; set -- \"$@\" timeout {d} 'wlopm --off \"*\" 2>/dev/null || true' resume 'wlopm --on \"*\" 2>/dev/null || true'", .{clamped_off}) catch return;
+        const p3 = std.mem.print(cmd_buf[len..], "; if [ \"$USE_BUILTIN_DPMS\" = 1 ]; then set -- \"$@\" timeout {d} '@screen-off' resume '@screen-on'; else set -- \"$@\" timeout {d} 'wlopm --off \"*\" 2>/dev/null || true' resume 'wlopm --on \"*\" 2>/dev/null || true'; fi", .{ clamped_off, clamped_off }) catch return;
         len += p3.len;
     }
     if (lock_before_sleep) {

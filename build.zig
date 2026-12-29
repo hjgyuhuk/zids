@@ -210,8 +210,11 @@ pub fn build(b: *std.Build) void {
 
             const idle_scanner = Scanner.create(b, .{});
             idle_scanner.addSystemProtocol("staging/ext-idle-notify/ext-idle-notify-v1.xml");
+            idle_scanner.addCustomProtocol(b.path("src/idle/wlr-output-power-management-unstable-v1.xml"));
             idle_scanner.generate("wl_seat", 2);
+            idle_scanner.generate("wl_output", 1);
             idle_scanner.generate("ext_idle_notifier_v1", 2);
+            idle_scanner.generate("zwlr_output_power_manager_v1", 1);
 
             const idle_wayland_mod = b.createModule(.{ .root_source_file = idle_scanner.result });
             const idle_mod = b.createModule(.{

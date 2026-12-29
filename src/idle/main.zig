@@ -11,6 +11,7 @@ const build_options = @import("build_options");
 const wayland = @import("wayland");
 const wl = wayland.client.wl;
 const ext = wayland.client.ext;
+const zwlr = wayland.client.zwlr;
 
 const config_mod = @import("config.zig");
 const IdleConfig = config_mod.IdleConfig;
@@ -35,6 +36,10 @@ const usage =
     \\  lock <cmd>
     \\  unlock <cmd>
     \\  idlehint <sec>
+    \\
+    \\Built-in commands:
+    \\  @screen-off                Turn off all outputs via zwlr_output_power_manager_v1.
+    \\  @screen-on                 Turn on all outputs via zwlr_output_power_manager_v1.
     \\
 ;
 
@@ -64,6 +69,24 @@ const SeatEntry = struct {
         if (self.name) |n| self.allocator.free(n);
         self.proxy.destroy();
     }
+};
+
+const PowerClient = struct {
+    allocator: mem.Allocator,
+    mgr: ?*zwlr.OutputPowerManagerV1 = null,
+    outputs: std.ArrayList(*wl.Output) = .empty,
+
+    fn deinit(self: *PowerClient) void {
+        for (self.outputs.items) |o| o.destroy();
+        self.outputs.deinit(self.allocator);
+        if (self.mgr) |m| m.destroy();
+    }
+};
+
+const PowerWaitItem = struct {
+    proxy: *zwlr.OutputPowerV1,
+    target_mode: zwlr.OutputPowerV1.Mode,
+    done: bool = false,
 };
 
 const TimeoutState = struct {
@@ -188,6 +211,22 @@ const IdleDaemon = struct {
         }
     }
 
+    fn setOutputsPower(self: *IdleDaemon, power_on: bool) void {
+        setAllOutputsPower(self.allocator, power_on);
+    }
+
+    fn runAction(self: *IdleDaemon, cmd: []const u8) void {
+        if (mem.eql(u8, cmd, "@screen-off")) {
+            self.setOutputsPower(false);
+            return;
+        }
+        if (mem.eql(u8, cmd, "@screen-on")) {
+            self.setOutputsPower(true);
+            return;
+        }
+        execShellCommand(cmd, self.cfg.wait_for_cmd);
+    }
+
     fn runPendingResumes(self: *IdleDaemon) void {
         for (self.timers.items) |t| {
             if (t.resume_pending) {
@@ -195,7 +234,7 @@ const IdleDaemon = struct {
                 if (t.rule.is_idlehint) {
                     if (self.logind_connected) self.logind.setIdleHint(false);
                 } else if (t.rule.resume_cmd) |cmd| {
-                    execShellCommand(cmd, self.cfg.wait_for_cmd);
+                    self.runAction(cmd);
                 }
             }
         }
@@ -214,7 +253,7 @@ const IdleDaemon = struct {
                 if (t.rule.is_idlehint) {
                     if (daemon.logind_connected) daemon.logind.setIdleHint(true);
                 } else if (t.rule.idle_cmd) |cmd| {
-                    execShellCommand(cmd, daemon.cfg.wait_for_cmd);
+                    daemon.runAction(cmd);
                 }
             },
             .resumed => {
@@ -230,7 +269,7 @@ const IdleDaemon = struct {
                 if (t.rule.is_idlehint) {
                     if (daemon.logind_connected) daemon.logind.setIdleHint(false);
                 } else if (t.rule.resume_cmd) |cmd| {
-                    execShellCommand(cmd, daemon.cfg.wait_for_cmd);
+                    daemon.runAction(cmd);
                 }
             },
         }
@@ -239,14 +278,14 @@ const IdleDaemon = struct {
     fn onBeforeSleep(ctx: *anyopaque) void {
         const self: *IdleDaemon = @ptrCast(@alignCast(ctx));
         if (self.cfg.before_sleep_cmd) |cmd| {
-            execShellCommand(cmd, self.cfg.wait_for_cmd);
+            self.runAction(cmd);
         }
     }
 
     fn onAfterResume(ctx: *anyopaque) void {
         const self: *IdleDaemon = @ptrCast(@alignCast(ctx));
         if (self.cfg.after_resume_cmd) |cmd| {
-            execShellCommand(cmd, self.cfg.wait_for_cmd);
+            self.runAction(cmd);
         }
         if (self.cfg.has_idlehint and self.logind_connected) {
             self.logind.setIdleHint(false);
@@ -256,7 +295,7 @@ const IdleDaemon = struct {
     fn onLock(ctx: *anyopaque) void {
         const self: *IdleDaemon = @ptrCast(@alignCast(ctx));
         if (self.cfg.lock_cmd) |cmd| {
-            execShellCommand(cmd, self.cfg.wait_for_cmd);
+            self.runAction(cmd);
         }
     }
 
@@ -266,7 +305,7 @@ const IdleDaemon = struct {
             self.logind.setIdleHint(false);
         }
         if (self.cfg.unlock_cmd) |cmd| {
-            execShellCommand(cmd, self.cfg.wait_for_cmd);
+            self.runAction(cmd);
         }
     }
 
@@ -310,6 +349,131 @@ fn registryListener(registry: *wl.Registry, event: wl.Registry.Event, self: *Idl
             }
         },
         .global_remove => {},
+    }
+}
+
+fn powerRegistryListener(registry: *wl.Registry, event: wl.Registry.Event, pc: *PowerClient) void {
+    switch (event) {
+        .global => |g| {
+            if (mem.orderZ(u8, g.interface, zwlr.OutputPowerManagerV1.interface.name) == .eq) {
+                if (pc.mgr != null) return;
+                pc.mgr = registry.bind(g.name, zwlr.OutputPowerManagerV1, 1) catch null;
+            } else if (mem.orderZ(u8, g.interface, wl.Output.interface.name) == .eq) {
+                const out = registry.bind(g.name, wl.Output, 1) catch return;
+                pc.outputs.append(pc.allocator, out) catch {
+                    out.destroy();
+                };
+            }
+        },
+        .global_remove => {},
+    }
+}
+
+fn outputPowerListener(_: *zwlr.OutputPowerV1, event: zwlr.OutputPowerV1.Event, item: *PowerWaitItem) void {
+    switch (event) {
+        .mode => |m| {
+            log.debug("output power mode confirmed: {s}", .{@tagName(m.mode)});
+            if (m.mode == item.target_mode) {
+                item.done = true;
+            }
+        },
+        .failed => {
+            log.warn("output power control failed", .{});
+            item.done = true;
+        },
+    }
+}
+
+fn setAllOutputsPower(allocator: mem.Allocator, power_on: bool) void {
+    const mode: zwlr.OutputPowerV1.Mode = if (power_on) .on else .off;
+    const dpy = wl.Display.connect(null) catch |err| {
+        log.err("DPMS: failed to connect to Wayland: {s}", .{@errorName(err)});
+        return;
+    };
+    defer dpy.disconnect();
+
+    var pc: PowerClient = .{ .allocator = allocator };
+    defer pc.deinit();
+
+    const reg = dpy.getRegistry() catch return;
+    defer reg.destroy();
+    reg.setListener(*PowerClient, powerRegistryListener, &pc);
+
+    if (dpy.roundtrip() != .SUCCESS) return;
+    const mgr = pc.mgr orelse {
+        log.warn("compositor does not advertise zwlr_output_power_manager_v1", .{});
+        return;
+    };
+    if (pc.outputs.items.len == 0) return;
+
+    log.debug("setting {d} output(s) power mode={s}", .{ pc.outputs.items.len, @tagName(mode) });
+
+    var items: std.ArrayList(*PowerWaitItem) = .empty;
+    defer {
+        for (items.items) |it| {
+            it.proxy.destroy();
+            allocator.destroy(it);
+        }
+        items.deinit(allocator);
+        _ = dpy.flush();
+    }
+
+    for (pc.outputs.items) |out| {
+        const p = mgr.getOutputPower(out) catch continue;
+        const item = allocator.create(PowerWaitItem) catch {
+            p.destroy();
+            continue;
+        };
+        item.* = .{
+            .proxy = p,
+            .target_mode = mode,
+        };
+        p.setListener(*PowerWaitItem, outputPowerListener, item);
+        p.setMode(mode);
+        items.append(allocator, item) catch {
+            p.destroy();
+            allocator.destroy(item);
+        };
+    }
+
+    var attempt: usize = 0;
+    while (attempt < 3) : (attempt += 1) {
+        if (attempt > 0) {
+            log.debug("retrying output power mode={s} (attempt {d})", .{ @tagName(mode), attempt + 1 });
+            for (items.items) |it| {
+                if (!it.done) it.proxy.setMode(mode);
+            }
+        }
+
+        var polls: usize = 6; // 6 * 50ms = 300ms per attempt
+        while (polls > 0) : (polls -= 1) {
+            var all_done = true;
+            for (items.items) |it| {
+                if (!it.done) {
+                    all_done = false;
+                    break;
+                }
+            }
+            if (all_done) return;
+
+            if (!flushWaylandAndPrepareRead(dpy)) return;
+            var fds = [_]posix.pollfd{.{
+                .fd = dpy.getFd(),
+                .events = posix.POLL.IN,
+                .revents = 0,
+            }};
+            const n = posix.poll(&fds, 50) catch |err| {
+                dpy.cancelRead();
+                if (err == error.Interrupted) continue;
+                return;
+            };
+            if (n > 0 and (fds[0].revents & posix.POLL.IN != 0)) {
+                if (dpy.readEvents() != .SUCCESS) return;
+                if (dpy.dispatchPending() != .SUCCESS) return;
+            } else {
+                dpy.cancelRead();
+            }
+        }
     }
 }
 
