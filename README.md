@@ -2,6 +2,9 @@
 
 A lightweight, native Wayland desktop environment for [River](https://codeberg.org/river/river) (0.5.x+), built in Zig `0.17.1` on top of the standalone [`ziui`](https://github.com/hjgyuhuk/ziui) GUI library.
 
+<img width="1841" height="1152" alt="截屏2026-12-29 下午1 09 02" src="https://github.com/user-attachments/assets/1e826813-d5a2-4c1a-b238-3ab49055c53d" />
+
+
 ## Components
 
 - **`ziui-desktop`** (`src/river_main.zig`, Linux): River window manager (`river-window-management-v1`, `river-xkb-bindings-v1`, `river-libinput-config-v1`, `river-input-management-v1`) + multi-monitor taskbars, SSD titlebars, Aero Snap & window animations, fullscreen mode, Start Menu, Alt+Tab switcher, SNI tray, Audio/Wi-Fi/Bluetooth/Battery panels, notifications & OSD, and `wl_shm` wallpaper host.
