@@ -66,7 +66,10 @@ start_session_helpers() {
     if command -v swayidle >/dev/null 2>&1; then
         pkill -u "$UID" -x swayidle >/dev/null 2>&1 || true
         LOCK_CMD=""
-        if command -v waylock >/dev/null 2>&1; then
+        ZIUI_DIR="$(dirname "$ZIUI_BIN")"
+        if [[ -x "$ZIUI_DIR/waylock" ]]; then
+            LOCK_CMD="$(printf '%q' "$ZIUI_DIR/waylock") -ignore-empty-password"
+        elif command -v waylock >/dev/null 2>&1; then
             LOCK_CMD="waylock -ignore-empty-password"
         elif command -v swaylock >/dev/null 2>&1; then
             LOCK_CMD="swaylock"

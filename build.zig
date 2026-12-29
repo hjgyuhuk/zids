@@ -1,4 +1,5 @@
 const std = @import("std");
+const Scanner = @import("wayland").Scanner;
 
 fn attachLinuxDesktopBridges(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, use_vulkan: bool) void {
     if (target.result.os.tag != .linux) return;
@@ -52,6 +53,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const use_vulkan = b.option(bool, "vulkan", "Use Vulkan 2D backend for Linux Wayland multi-surface & ziui-settings (default: true)") orelse true;
+    const build_waylock = b.option(bool, "waylock", "Build bundled waylock screen locker on Linux (default: true)") orelse true;
 
     const build_opts = b.addOptions();
     build_opts.addOption(bool, "use_vulkan", use_vulkan);
@@ -159,6 +161,46 @@ pub fn build(b: *std.Build) void {
         run_desktop_cmd.step.dependOn(b.getInstallStep());
         const run_desktop_step = b.step("run-desktop", "Run the ziui-desktop River WM & desktop shell");
         run_desktop_step.dependOn(&run_desktop_cmd.step);
+
+        // Bundled modified waylock screen locker (ext-session-lock-v1 + PAM)
+        if (build_waylock) {
+            if (b.lazyDependency("xkbcommon", .{})) |dep_xkbcommon| {
+                const waylock_opts = b.addOptions();
+                waylock_opts.addOption([]const u8, "version", "1.8.0-zids");
+
+                const scanner = Scanner.create(b, .{});
+                scanner.addSystemProtocol("staging/ext-session-lock/ext-session-lock-v1.xml");
+                scanner.generate("wl_compositor", 4);
+                scanner.generate("wl_shm", 1);
+                scanner.generate("wl_output", 3);
+                scanner.generate("wl_seat", 5);
+                scanner.generate("ext_session_lock_manager_v1", 1);
+
+                const wayland_mod = b.createModule(.{ .root_source_file = scanner.result });
+                const xkbcommon_mod = dep_xkbcommon.module("xkbcommon");
+
+                const waylock_mod = b.createModule(.{
+                    .root_source_file = b.path("vendor/waylock/src/main.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                });
+                waylock_mod.addOptions("build_options", waylock_opts);
+                waylock_mod.addImport("wayland", wayland_mod);
+                waylock_mod.addImport("xkbcommon", xkbcommon_mod);
+                waylock_mod.linkSystemLibrary("pam", .{});
+                waylock_mod.linkSystemLibrary("wayland-client", .{});
+                waylock_mod.linkSystemLibrary("xkbcommon", .{});
+
+                const waylock_exe = b.addExecutable(.{
+                    .name = "waylock",
+                    .root_module = waylock_mod,
+                });
+                waylock_exe.linker_allow_shlib_undefined = true;
+                b.installArtifact(waylock_exe);
+                b.installLibFile("vendor/waylock/pam.d/waylock", "pam.d/waylock");
+            }
+        }
     }
 
     // Unit tests for pure-Zig desktop modules (cross-platform)

@@ -14,6 +14,6 @@ description: Static facts of this project — goal, global invariants, and envir
 
 # Environment & Boundaries
 - **Toolchain**: Zig `0.17.1`.
-- **Dependencies**: `ziui` (`https://github.com/hjgyuhuk/ziui`), `zigimg`, vendored static `plutovg`/`plutosvg` for SVG app icons.
-- **Linux system libraries**: `wayland-client`, `xkbcommon`, `libsystemd`, plus `ziui`'s Linux graphics/font dependencies (`vulkan` when `-Dvulkan=true`, `EGL`/`GLESv2`, `freetype`, `fontconfig`).
+- **Dependencies**: `ziui` (`https://github.com/hjgyuhuk/ziui`), `zigimg`, `zig-wayland` / `zig-xkbcommon` (Linux `waylock`), vendored static `plutovg`/`plutosvg` for SVG app icons, and vendored modified `waylock` (`vendor/waylock/`).
+- **Linux system libraries**: `wayland-client`, `xkbcommon`, `libsystemd`, `libpam` + `wayland-protocols`/`wayland-scanner` (for bundled `waylock`, optional via `-Dwaylock=false`), plus `ziui`'s Linux graphics/font dependencies (`vulkan` when `-Dvulkan=true`, `EGL`/`GLESv2`, `freetype`, `fontconfig`).
 - **Standard verification commands**: `zig build test`, `zig build`, `zig build -Dtarget=x86_64-windows`, `zig build -Dvulkan=false` (Linux), `zig build -Dvulkan=true` (Linux).

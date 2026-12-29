@@ -322,7 +322,28 @@ pub fn closeConfigWatch(fd: i32) void {
     linux_ffi.ziui_river_config_watch_close(fd);
 }
 
+/// Locks the Wayland session, preferring the sibling `waylock` binary next to `ziui-desktop`.
 pub fn lockScreen() void {
+    if (builtin.target.os.tag != .linux) return;
+    var exe_buf: [512]u8 = undefined;
+    const rc = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
+    const err = std.os.linux.errno(rc);
+    if (err == .SUCCESS and rc > 0 and rc <= exe_buf.len) {
+        const exe_path = exe_buf[0..rc];
+        if (std.mem.findScalarLast(u8, exe_path, '/')) |slash| {
+            const self_dir = exe_path[0..slash];
+            var cmd_buf: [1024]u8 = undefined;
+            if (std.mem.print(&cmd_buf, "if [ -x '{s}/waylock' ]; then exec '{s}/waylock' -ignore-empty-password; " ++
+                "elif command -v waylock >/dev/null 2>&1; then exec waylock -ignore-empty-password; " ++
+                "elif command -v swaylock >/dev/null 2>&1; then exec swaylock -f; " ++
+                "elif command -v hyprlock >/dev/null 2>&1; then exec hyprlock; " ++
+                "fi", .{ self_dir, self_dir })) |cmd|
+            {
+                spawnCommandDetached(cmd, false);
+                return;
+            } else |_| {}
+        }
+    }
     spawnCommandDetached(
         "if command -v waylock >/dev/null 2>&1; then exec waylock -ignore-empty-password; " ++
             "elif command -v swaylock >/dev/null 2>&1; then exec swaylock -f; " ++
