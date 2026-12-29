@@ -98,6 +98,10 @@ pub const WallpaperConfig = struct {
     input_pointer_accel: f32 = 0.0,
     input_kb_repeat_rate: i32 = 35,
     input_kb_repeat_delay: i32 = 300,
+    // Power & idle settings (seconds; 0 = Never / disabled)
+    power_lock_sec: i32 = 300,
+    power_screen_off_sec: i32 = 600,
+    power_lock_before_sleep: bool = true,
 
     pub fn pathSlice(self: *const WallpaperConfig) []const u8 {
         return self.path_buf[0..self.path_len];
@@ -173,6 +177,12 @@ pub const WallpaperConfig = struct {
             @abs(self.input_pointer_accel - other.input_pointer_accel) < 0.005 and
             self.input_kb_repeat_rate == other.input_kb_repeat_rate and
             self.input_kb_repeat_delay == other.input_kb_repeat_delay;
+    }
+
+    pub fn powerConfigsEqual(self: *const WallpaperConfig, other: *const WallpaperConfig) bool {
+        return self.power_lock_sec == other.power_lock_sec and
+            self.power_screen_off_sec == other.power_screen_off_sec and
+            self.power_lock_before_sleep == other.power_lock_before_sleep;
     }
 };
 
@@ -336,6 +346,16 @@ pub fn parseConfig(text: []const u8) WallpaperConfig {
             if (std.fmt.parseInt(i32, v, 10)) |d| {
                 cfg.input_kb_repeat_delay = std.math.clamp(d, 150, 800);
             } else |_| {}
+        } else if (std.mem.eql(u8, k, "power.lock_sec")) {
+            if (std.fmt.parseInt(i32, v, 10)) |s| {
+                cfg.power_lock_sec = std.math.clamp(s, 0, 7200);
+            } else |_| {}
+        } else if (std.mem.eql(u8, k, "power.screen_off_sec")) {
+            if (std.fmt.parseInt(i32, v, 10)) |s| {
+                cfg.power_screen_off_sec = std.math.clamp(s, 0, 7200);
+            } else |_| {}
+        } else if (std.mem.eql(u8, k, "power.lock_before_sleep")) {
+            cfg.power_lock_before_sleep = !(std.ascii.eqlIgnoreCase(v, "false") or std.mem.eql(u8, v, "0"));
         } else if (std.mem.startsWith(u8, k, "display.")) {
             const out_name = k["display.".len..];
             var parts = std.mem.splitScalar(u8, v, ',');
@@ -375,7 +395,7 @@ pub fn formatConfig(cfg: *const WallpaperConfig, out_buf: []u8) []const u8 {
 
     const head = style.formatLabel(
         out_buf,
-        "theme.mode={s}\ntheme.accent={s}\nwallpaper.mode={s}\nwallpaper.fit={s}\nwallpaper.color={s}\nwallpaper.path={s}\ndesktop.taskbar_height={d}\ndesktop.popup_fade_ms={d}\ndesktop.window_anim_ms={d}\ndesktop.icon_theme={s}\ndesktop.display_scale={s}\ninput.tap_to_click={s}\ninput.natural_scroll={s}\ninput.disable_while_typing={s}\ninput.accel_profile={s}\ninput.pointer_accel={d:.2}\ninput.kb_repeat_rate={d}\ninput.kb_repeat_delay={d}\n",
+        "theme.mode={s}\ntheme.accent={s}\nwallpaper.mode={s}\nwallpaper.fit={s}\nwallpaper.color={s}\nwallpaper.path={s}\ndesktop.taskbar_height={d}\ndesktop.popup_fade_ms={d}\ndesktop.window_anim_ms={d}\ndesktop.icon_theme={s}\ndesktop.display_scale={s}\ninput.tap_to_click={s}\ninput.natural_scroll={s}\ninput.disable_while_typing={s}\ninput.accel_profile={s}\ninput.pointer_accel={d:.2}\ninput.kb_repeat_rate={d}\ninput.kb_repeat_delay={d}\npower.lock_sec={d}\npower.screen_off_sec={d}\npower.lock_before_sleep={s}\n",
         .{
             @tagName(cfg.theme_mode),
             acc_txt,
@@ -395,6 +415,9 @@ pub fn formatConfig(cfg: *const WallpaperConfig, out_buf: []u8) []const u8 {
             std.math.clamp(cfg.input_pointer_accel, -1.0, 1.0),
             std.math.clamp(cfg.input_kb_repeat_rate, 10, 80),
             std.math.clamp(cfg.input_kb_repeat_delay, 150, 800),
+            std.math.clamp(cfg.power_lock_sec, 0, 7200),
+            std.math.clamp(cfg.power_screen_off_sec, 0, 7200),
+            if (cfg.power_lock_before_sleep) "true" else "false",
         },
         "",
     );
@@ -595,7 +618,7 @@ test "parseConfig and formatConfig round-trip wallpaper settings" {
     try std.testing.expectEqual(@as(u32, 0x1E293B), cfg.color);
     try std.testing.expectEqualStrings("~/Pictures/Wallpapers/mountain.png", cfg.pathSlice());
 
-    var buf: [512]u8 = undefined;
+    var buf: [1024]u8 = undefined;
     const formatted = formatConfig(&cfg, &buf);
     const reparsed = parseConfig(formatted);
     try std.testing.expectEqual(cfg.theme_mode, reparsed.theme_mode);
@@ -651,4 +674,21 @@ test "parseConfig and formatConfig roundtrip input.* settings with clamping" {
     const formatted = formatConfig(&cfg, &buf);
     const reparsed = parseConfig(formatted);
     try std.testing.expect(cfg.inputConfigsEqual(&reparsed));
+}
+
+test "parseConfig and formatConfig roundtrip power.* settings with clamping" {
+    const raw =
+        \\power.lock_sec=180
+        \\power.screen_off_sec=99999
+        \\power.lock_before_sleep=false
+    ;
+    const cfg = parseConfig(raw);
+    try std.testing.expectEqual(@as(i32, 180), cfg.power_lock_sec);
+    try std.testing.expectEqual(@as(i32, 7200), cfg.power_screen_off_sec);
+    try std.testing.expect(!cfg.power_lock_before_sleep);
+
+    var buf: [1024]u8 = undefined;
+    const formatted = formatConfig(&cfg, &buf);
+    const reparsed = parseConfig(formatted);
+    try std.testing.expect(cfg.powerConfigsEqual(&reparsed));
 }

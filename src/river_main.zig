@@ -1033,6 +1033,8 @@ pub fn main(init: std.process.Init) !void {
     wm.setAnimTime(host.monotonicSeconds());
     applyDisplayConfigFromWallpaper(&wp.cfg);
     applyInputConfigFromWallpaper(&wp.cfg);
+    river_protocol.applyIdleConfig(wp.cfg.power_lock_sec, wp.cfg.power_screen_off_sec, wp.cfg.power_lock_before_sleep);
+    defer river_protocol.stopIdleDaemon();
     icon_loader.setThemeMode(wp.cfg.theme_mode);
     icon_loader.setPreferredTheme(io, wp.cfg.iconThemeSlice());
     var cfg_dir_buf: [512]u8 = undefined;
@@ -1192,6 +1194,9 @@ pub fn main(init: std.process.Init) !void {
             }
             if (!new_cfg.inputConfigsEqual(&prev_cfg)) {
                 applyInputConfigFromWallpaper(&new_cfg);
+            }
+            if (!new_cfg.powerConfigsEqual(&prev_cfg)) {
+                river_protocol.applyIdleConfig(new_cfg.power_lock_sec, new_cfg.power_screen_off_sec, new_cfg.power_lock_before_sleep);
             }
             if (!std.mem.eql(u8, new_cfg.iconThemeSlice(), prev_cfg.iconThemeSlice())) {
                 icon_loader.setPreferredTheme(io, new_cfg.iconThemeSlice());

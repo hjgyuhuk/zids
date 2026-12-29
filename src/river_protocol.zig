@@ -353,6 +353,69 @@ pub fn lockScreen() void {
     );
 }
 
+/// Restarts `ziui-idle` (or fallback `swayidle`) with the active lock & screen-off timeouts from `desktop.conf`.
+pub fn applyIdleConfig(lock_sec: i32, screen_off_sec: i32, lock_before_sleep: bool) void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const clamped_lock = std.math.clamp(lock_sec, 0, 7200);
+    const clamped_off = std.math.clamp(screen_off_sec, 0, 7200);
+    if (clamped_lock == 0 and clamped_off == 0 and !lock_before_sleep) {
+        spawnCommandDetached("pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true; pkill -u \"$(id -u)\" -x swayidle 2>/dev/null || true", false);
+        return;
+    }
+
+    var exe_buf: [512]u8 = undefined;
+    var self_dir: []const u8 = "";
+    const rc = std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
+    if (std.os.linux.errno(rc) == .SUCCESS and rc > 0 and rc <= exe_buf.len) {
+        const exe_path = exe_buf[0..rc];
+        if (std.mem.findScalarLast(u8, exe_path, '/')) |slash| {
+            self_dir = exe_path[0..slash];
+        }
+    }
+
+    var cmd_buf: [2048]u8 = undefined;
+    var len: usize = 0;
+
+    const p1 = std.mem.print(cmd_buf[len..], "pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true; " ++
+        "pkill -u \"$(id -u)\" -x swayidle 2>/dev/null || true; " ++
+        "IDLE_BIN=''; " ++
+        "if [ -n '{s}' ] && [ -x '{s}/ziui-idle' ]; then IDLE_BIN='{s}/ziui-idle'; " ++
+        "elif command -v ziui-idle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v ziui-idle)\"; " ++
+        "elif command -v swayidle >/dev/null 2>&1; then IDLE_BIN=\"$(command -v swayidle)\"; fi; " ++
+        "[ -n \"$IDLE_BIN\" ] || exit 0; " ++
+        "LOCK_CMD=''; " ++
+        "if [ -n '{s}' ] && [ -x '{s}/waylock' ]; then LOCK_CMD=\"'{s}/waylock' -fork-on-lock -ignore-empty-password\"; " ++
+        "elif command -v waylock >/dev/null 2>&1; then LOCK_CMD='waylock -fork-on-lock -ignore-empty-password'; " ++
+        "elif command -v swaylock >/dev/null 2>&1; then LOCK_CMD='swaylock -f'; " ++
+        "elif command -v hyprlock >/dev/null 2>&1; then LOCK_CMD='hyprlock'; fi; " ++
+        "set -- \"$IDLE_BIN\" -w", .{ self_dir, self_dir, self_dir, self_dir, self_dir, self_dir }) catch return;
+    len += p1.len;
+
+    if (clamped_lock > 0) {
+        const p2 = std.mem.print(cmd_buf[len..], "; [ -n \"$LOCK_CMD\" ] && set -- \"$@\" timeout {d} \"$LOCK_CMD\"", .{clamped_lock}) catch return;
+        len += p2.len;
+    }
+    if (clamped_off > 0) {
+        const p3 = std.mem.print(cmd_buf[len..], "; set -- \"$@\" timeout {d} 'wlopm --off \"*\" 2>/dev/null || true' resume 'wlopm --on \"*\" 2>/dev/null || true'", .{clamped_off}) catch return;
+        len += p3.len;
+    }
+    if (lock_before_sleep) {
+        const p4 = std.mem.print(cmd_buf[len..], "; [ -n \"$LOCK_CMD\" ] && set -- \"$@\" before-sleep \"$LOCK_CMD\"", .{}) catch return;
+        len += p4.len;
+    }
+    const p5 = std.mem.print(cmd_buf[len..], "; [ $# -gt 2 ] && exec \"$@\"", .{}) catch return;
+    len += p5.len;
+
+    spawnCommandDetached(cmd_buf[0..len], false);
+}
+
+/// Stops any running idle daemon owned by the current user on desktop exit.
+pub fn stopIdleDaemon() void {
+    if (builtin.target.os.tag != .linux) return;
+    spawnCommandDetached("pkill -u \"$(id -u)\" -x ziui-idle 2>/dev/null || true", false);
+}
+
 /// Captures a full-screen or slurp-selected region screenshot via `grim`, saves it to
 /// `${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots/`, copies PNG to Wayland clipboard via
 /// `wl-copy` (when installed), and posts a desktop notification via `notify-send` (when installed).

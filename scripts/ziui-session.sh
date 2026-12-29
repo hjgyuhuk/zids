@@ -61,39 +61,8 @@ start_session_helpers() {
         fcitx5 -d --replace >/dev/null 2>&1 &
     fi
 
-    # 3. Idle screen lock & suspend handler (prefer bundled ziui-idle, fallback to swayidle)
-    # Note: waylock uses -fork-on-lock (and swaylock uses -f) so `-w` waits until the lock surface
-    # is committed before releasing the sleep inhibitor, without blocking subsequent timeouts.
-    ZIUI_DIR="$(dirname "$ZIUI_BIN")"
-    IDLE_BIN=""
-    if [[ -x "$ZIUI_DIR/ziui-idle" ]]; then
-        IDLE_BIN="$ZIUI_DIR/ziui-idle"
-    elif command -v ziui-idle >/dev/null 2>&1; then
-        IDLE_BIN="$(command -v ziui-idle)"
-    elif command -v swayidle >/dev/null 2>&1; then
-        IDLE_BIN="$(command -v swayidle)"
-    fi
-    if [[ -n "$IDLE_BIN" ]]; then
-        pkill -u "$UID" -x ziui-idle 2>/dev/null || true
-        pkill -u "$UID" -x swayidle 2>/dev/null || true
-        LOCK_CMD=""
-        if [[ -x "$ZIUI_DIR/waylock" ]]; then
-            LOCK_CMD="$(printf '%q' "$ZIUI_DIR/waylock") -fork-on-lock -ignore-empty-password"
-        elif command -v waylock >/dev/null 2>&1; then
-            LOCK_CMD="waylock -fork-on-lock -ignore-empty-password"
-        elif command -v swaylock >/dev/null 2>&1; then
-            LOCK_CMD="swaylock -f"
-        elif command -v hyprlock >/dev/null 2>&1; then
-            LOCK_CMD="hyprlock"
-        fi
-        if [[ -n "$LOCK_CMD" ]]; then
-            "$IDLE_BIN" -w \
-                timeout 300 "$LOCK_CMD" \
-                timeout 600 'wlopm --off "*" 2>/dev/null || true' \
-                resume 'wlopm --on "*" 2>/dev/null || true' \
-                before-sleep "$LOCK_CMD" >/dev/null 2>&1 &
-        fi
-    fi
+    # 3. Idle screen lock & suspend handler is managed live by ziui-desktop via desktop.conf
+    #    (ziui-desktop spawns and hot-reloads sibling ziui-idle with waylock / wlopm timeouts).
 
     # 4. Refresh xdg-desktop-portal with updated Wayland environment
     if command -v systemctl >/dev/null 2>&1; then

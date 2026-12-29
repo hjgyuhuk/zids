@@ -138,7 +138,8 @@ const Page = enum(usize) {
     input = 4,
     network = 5,
     bluetooth = 6,
-    shortcuts = 7,
+    power = 7,
+    shortcuts = 8,
 };
 
 const icon_theme_presets = [_][]const u8{ "Auto", "Papirus", "Adwaita", "breeze", "hicolor" };
@@ -663,6 +664,7 @@ fn buildSidebar(ctx: *ziui.Context) void {
         .{ .id = "nav_input", .label = "Input", .tab = @intFromEnum(Page.input) },
         .{ .id = "nav_network", .label = "Network", .tab = @intFromEnum(Page.network) },
         .{ .id = "nav_bluetooth", .label = "Bluetooth", .tab = @intFromEnum(Page.bluetooth) },
+        .{ .id = "nav_power", .label = "Power", .tab = @intFromEnum(Page.power) },
         .{ .id = "nav_shortcuts", .label = "Shortcuts", .tab = @intFromEnum(Page.shortcuts) },
     };
 
@@ -687,6 +689,8 @@ fn buildSidebar(ctx: *ziui.Context) void {
                 app.status.refreshWifi();
             } else if (item.tab == @intFromEnum(Page.bluetooth) and builtin.target.os.tag == .linux) {
                 app.status.refreshBluetooth();
+            } else if (item.tab == @intFromEnum(Page.power) and builtin.target.os.tag == .linux) {
+                _ = app.status.refreshSystem();
             }
         }
     }
@@ -1689,6 +1693,177 @@ fn buildInputPage(ctx: *ziui.Context) void {
     ctx.endContainer(); // in_kb_card
 }
 
+fn formatPowerDuration(buf: []u8, sec: i32) []const u8 {
+    if (sec <= 0) return "Never";
+    const s: u32 = @intCast(sec);
+    if (s < 60) return ziui.formatLabel(buf, "{d} sec", .{s}, "0 sec");
+    const mins = s / 60;
+    const rem_s = s % 60;
+    if (mins >= 60 and mins % 60 == 0 and rem_s == 0) {
+        return ziui.formatLabel(buf, "{d} hr", .{mins / 60}, "1 hr");
+    }
+    if (rem_s == 0) {
+        return ziui.formatLabel(buf, "{d} min", .{mins}, "1 min");
+    }
+    return ziui.formatLabel(buf, "{d}m {d}s", .{ mins, rem_s }, "1m");
+}
+
+fn buildPowerPage(ctx: *ziui.Context) void {
+    ctx.label("pw_title", "Power & Idle", .title, false);
+    ctx.label("pw_sub", "Saved to desktop.conf and applied live to ziui-idle.", .caption, true);
+    ctx.separator("pw_sep1");
+
+    // Power / Battery status card
+    ctx.beginColumn("pw_status_card", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .padding = 12,
+        .gap = 6,
+        .draw_bg = true,
+        .draw_border = true,
+        .radius = 8.0,
+    });
+    ctx.label("pw_status_lbl", "Power Source", .body, false);
+    var bat_buf: [64]u8 = undefined;
+    const bat_txt = if (app.status.has_battery)
+        ziui.formatLabel(&bat_buf, "Battery {d}% ({s})", .{
+            app.status.battery_pct,
+            if (app.status.battery_charging) "Charging" else "Discharging",
+        }, "Battery")
+    else
+        "AC Power (no battery detected)";
+    ctx.label("pw_status_val", bat_txt, .caption, true);
+    ctx.endContainer();
+
+    // Auto Lock (Idle) card
+    ctx.beginColumn("pw_lock_card", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .padding = 12,
+        .gap = 8,
+        .draw_bg = true,
+        .draw_border = true,
+        .radius = 8.0,
+    });
+    var lock_dur_buf: [32]u8 = undefined;
+    var lock_hdr_buf: [64]u8 = undefined;
+    const lock_hdr = ziui.formatLabel(&lock_hdr_buf, "Auto Lock Screen: {s}", .{
+        formatPowerDuration(&lock_dur_buf, app.cfg.power_lock_sec),
+    }, "Auto Lock Screen");
+    ctx.label("pw_lock_lbl", lock_hdr, .body, false);
+
+    const lock_presets = [_]struct { label: []const u8, id: []const u8, sec: i32 }{
+        .{ .label = "Never", .id = "Never##pw_lk_0", .sec = 0 },
+        .{ .label = "1m", .id = "1m##pw_lk_60", .sec = 60 },
+        .{ .label = "3m", .id = "3m##pw_lk_180", .sec = 180 },
+        .{ .label = "5m", .id = "5m##pw_lk_300", .sec = 300 },
+        .{ .label = "10m", .id = "10m##pw_lk_600", .sec = 600 },
+        .{ .label = "15m", .id = "15m##pw_lk_900", .sec = 900 },
+        .{ .label = "30m", .id = "30m##pw_lk_1800", .sec = 1800 },
+    };
+    ctx.beginRow("pw_lock_presets", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 30.0 },
+        .gap = 6,
+    });
+    for (lock_presets) |p| {
+        if (ctx.button(p.id, app.cfg.power_lock_sec == p.sec)) {
+            app.cfg.power_lock_sec = p.sec;
+            app.saveConfig(true);
+        }
+    }
+    ctx.endContainer();
+
+    ctx.beginRow("pw_lock_step", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 28.0 },
+        .gap = 6,
+    });
+    if (ctx.button("-30s##pw_lk_dn", false)) {
+        app.cfg.power_lock_sec = std.math.clamp(app.cfg.power_lock_sec - 30, 0, 7200);
+        app.saveConfig(true);
+    }
+    if (ctx.button("+30s##pw_lk_up", false)) {
+        app.cfg.power_lock_sec = std.math.clamp(app.cfg.power_lock_sec + 30, 0, 7200);
+        app.saveConfig(true);
+    }
+    ctx.endContainer();
+    ctx.endContainer();
+
+    // Screen Blank / Off card
+    ctx.beginColumn("pw_off_card", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .padding = 12,
+        .gap = 8,
+        .draw_bg = true,
+        .draw_border = true,
+        .radius = 8.0,
+    });
+    var off_dur_buf: [32]u8 = undefined;
+    var off_hdr_buf: [64]u8 = undefined;
+    const off_hdr = ziui.formatLabel(&off_hdr_buf, "Turn Off Screen: {s}", .{
+        formatPowerDuration(&off_dur_buf, app.cfg.power_screen_off_sec),
+    }, "Turn Off Screen");
+    ctx.label("pw_off_lbl", off_hdr, .body, false);
+
+    const off_presets = [_]struct { label: []const u8, id: []const u8, sec: i32 }{
+        .{ .label = "Never", .id = "Never##pw_off_0", .sec = 0 },
+        .{ .label = "2m", .id = "2m##pw_off_120", .sec = 120 },
+        .{ .label = "5m", .id = "5m##pw_off_300", .sec = 300 },
+        .{ .label = "10m", .id = "10m##pw_off_600", .sec = 600 },
+        .{ .label = "15m", .id = "15m##pw_off_900", .sec = 900 },
+        .{ .label = "30m", .id = "30m##pw_off_1800", .sec = 1800 },
+        .{ .label = "60m", .id = "60m##pw_off_3600", .sec = 3600 },
+    };
+    ctx.beginRow("pw_off_presets", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 30.0 },
+        .gap = 6,
+    });
+    for (off_presets) |p| {
+        if (ctx.button(p.id, app.cfg.power_screen_off_sec == p.sec)) {
+            app.cfg.power_screen_off_sec = p.sec;
+            app.saveConfig(true);
+        }
+    }
+    ctx.endContainer();
+
+    ctx.beginRow("pw_off_step", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 28.0 },
+        .gap = 6,
+    });
+    if (ctx.button("-1m##pw_off_dn", false)) {
+        app.cfg.power_screen_off_sec = std.math.clamp(app.cfg.power_screen_off_sec - 60, 0, 7200);
+        app.saveConfig(true);
+    }
+    if (ctx.button("+1m##pw_off_up", false)) {
+        app.cfg.power_screen_off_sec = std.math.clamp(app.cfg.power_screen_off_sec + 60, 0, 7200);
+        app.saveConfig(true);
+    }
+    ctx.endContainer();
+    ctx.endContainer();
+
+    // Sleep behavior card
+    ctx.beginColumn("pw_sleep_card", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .padding = 12,
+        .gap = 8,
+        .draw_bg = true,
+        .draw_border = true,
+        .radius = 8.0,
+    });
+    ctx.label("pw_sleep_lbl", "Suspend & Sleep", .body, false);
+    var lock_sleep = app.cfg.power_lock_before_sleep;
+    if (ctx.toggle("Lock screen before sleep##pw_lock_sleep", &lock_sleep)) {
+        app.cfg.power_lock_before_sleep = lock_sleep;
+        app.saveConfig(true);
+    }
+    ctx.endContainer();
+}
+
 fn buildShortcutsPage(ctx: *ziui.Context) void {
     ctx.label("sc_title", "Keyboard Shortcuts", .title, false);
     ctx.separator("sc_sep1");
@@ -1768,7 +1943,7 @@ fn buildSettingsUi(fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32
         app.shell.endPane(&app.ui_ctx);
     }
     app.shell.beginContent(&app.ui_ctx);
-    switch (@as(Page, @enumFromInt(@min(app.shell.active_tab, 7)))) {
+    switch (@as(Page, @enumFromInt(@min(app.shell.active_tab, 8)))) {
         .appearance => buildAppearancePage(&app.ui_ctx),
         .wallpaper => buildWallpaperPage(&app.ui_ctx),
         .sound => buildSoundPage(&app.ui_ctx),
@@ -1776,6 +1951,7 @@ fn buildSettingsUi(fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32
         .input => buildInputPage(&app.ui_ctx),
         .network => buildNetworkPage(&app.ui_ctx),
         .bluetooth => buildBluetoothPage(&app.ui_ctx),
+        .power => buildPowerPage(&app.ui_ctx),
         .shortcuts => buildShortcutsPage(&app.ui_ctx),
     }
     app.shell.endContent(&app.ui_ctx);
