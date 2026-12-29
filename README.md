@@ -4,6 +4,7 @@ A lightweight, native Wayland desktop environment for [River](https://codeberg.o
 
 <img width="1841" height="1152" alt="截屏2026-12-29 下午1 09 02" src="https://github.com/user-attachments/assets/1e826813-d5a2-4c1a-b238-3ab49055c53d" />
 
+<img width="1604" height="864" alt="image" src="https://github.com/user-attachments/assets/ea7b033d-f72a-497b-a8c3-67cd287429e1" />
 
 ## Components
 
